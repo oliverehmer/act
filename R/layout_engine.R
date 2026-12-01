@@ -606,6 +606,7 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	is_pause_only <- function(x) {
 		.is_pause_only_content(x, anchor_char_set)
 	}
+	ann <- .drop_typed_fill(ann)
 	if (isTRUE(pause_only)) ann <- .open_marks_to_next_line(ann, anchor_char_set)
 	main_fragment_starts <- ann$startsec[ann$is_main]
 	if (nrow(ann) < 2) {
@@ -807,6 +808,53 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	ann$fragments <- fragment_rows
 	if (isTRUE(pause_only)) ann <- .renumber_joined_lines(ann)
 	attr(ann, "main_fragment_starts") <- main_fragment_starts
+	ann
+}
+
+# What a transcriber types between the description of an action and its
+# closing mark - blanks, dashes, an arrow ("nods -->+") - was printed as
+# typed: an arrow although the action ends in the same line, a blank in
+# front of the dashes. The engine draws both itself (dashes right behind the
+# text, an arrow only where the action goes on in another line), so the
+# typed run is dropped (user rule 2026-12-01). An annotation without a
+# closing mark keeps its arrow and loses only the blank in front of it.
+# "->>" (beyond the excerpt) stays as typed, and so do dots and commas:
+# they say how the action unfolds.
+.drop_typed_fill <- function(ann) {
+	rows <- which(!ann$is_main & !is.na(ann$content) & !is.na(ann$align_chars) &
+	              nzchar(ann$align_chars) & !(ann$align_mode %in% "point"))
+	for (r in rows) {
+		g <- helper_text_graphemes_split(ann$content[r])
+		blank <- stringr::str_detect(g, "^\\s$")
+		if (length(g) < 3L || all(blank)) next
+		chars <- strsplit(ann$align_chars[r], "")[[1]]
+		last <- max(which(!blank))
+		has_close <- g[last] %in% chars
+		p <- if (has_close) last - 1L else last
+		while (p >= 1L && blank[p]) p <- p - 1L
+		run_end <- p
+		heads <- 0L
+		while (p >= 1L && g[p] == ">") {
+			heads <- heads + 1L
+			p <- p - 1L
+		}
+		stem <- 0L
+		while (p >= 1L && g[p] %in% c("-", "=")) {
+			stem <- stem + 1L
+			p <- p - 1L
+		}
+		if (stem == 0L || heads > 1L) next
+		text_end <- p
+		while (text_end >= 1L && blank[text_end]) text_end <- text_end - 1L
+		if (text_end < 1L ||
+		    !any(!(g[seq_len(text_end)] %in% chars) & !blank[seq_len(text_end)])) next
+		kept <- if (has_close) {
+			c(g[seq_len(text_end)], g[last])
+		} else {
+			c(g[seq_len(text_end)], g[(p + 1L):run_end])
+		}
+		ann$content[r] <- paste(kept, collapse = "")
+	}
 	ann
 }
 
@@ -2910,6 +2958,17 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
 			!is.na(primary$target_line) && !is.na(state$last_anchor_line) &&
 			primary$target_line != state$last_anchor_line &&
 			isTRUE(state$anchor_on_line)
+		# The line of another verbal ROW is another line as well (gat: one
+		# row per annotation, each with a line 1). Without this the closing
+		# mark of an action that ends in a later annotation was printed in
+		# the opening line, at the column of its partner further down, and
+		# no arrow said that the action goes on (user rule 2026-12-01).
+		if (!line_changed && identical(primary$domain, "multimodal") &&
+		    isTRUE(state$anchor_on_line) && !is.na(primary$source_row) &&
+		    !is.na(state$last_anchor_source) &&
+		    primary$source_row != state$last_anchor_source) {
+			line_changed <- TRUE
+		}
 		# F8: description of a gesture that started before this verbal
 		# annotation goes on a line ABOVE it - so the first anchor of such
 		# a row must take the split path, not the degrade path.
