@@ -791,7 +791,40 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	rownames(ann) <- NULL
 	ann <- .attach_symbol_time_tables(ann, fragment_rows, anchor_char_set)
 	ann$fragments <- fragment_rows
+	if (isTRUE(pause_only)) ann <- .renumber_joined_lines(ann)
 	attr(ann, "main_fragment_starts") <- main_fragment_starts
+	ann
+}
+
+# The gat mode numbers the verbal annotations before consecutive pause
+# annotations are joined into one line: the number of a joined annotation
+# was lost with it and the count jumped (01, 03; user report 2026-12-01).
+# The lines that are left are numbered through again, each number in the
+# slot of the old one.
+.renumber_joined_lines <- function(ann) {
+	if (is.null(ann$line_number) || is.null(ann$prefix_first)) return(ann)
+	numbered <- which(!is.na(ann$line_number) & nzchar(ann$line_number))
+	if (length(numbered) == 0) return(ann)
+	fresh <- as.character(seq_along(numbered))
+	short <- seq_len(min(length(fresh), 9L))
+	fresh[short] <- stringr::str_pad(fresh[short], width = 2, side = "left", pad = "0")
+	for (k in seq_along(numbered)) {
+		row <- numbered[k]
+		old <- ann$line_number[row]
+		if (identical(old, fresh[k]) || nchar(fresh[k]) > nchar(old)) next
+		prefix <- ann$prefix_first[row]
+		head_end <- if (is.null(ann$sigle_start) || is.na(ann$sigle_start[row])) {
+			nchar(prefix)
+		} else {
+			min(ann$sigle_start[row] - 1L, nchar(prefix))
+		}
+		at <- regexpr(old, substr(prefix, 1L, head_end), fixed = TRUE)
+		if (at < 0) next
+		substr(prefix, at, at + nchar(old) - 1L) <- stringr::str_pad(
+			fresh[k], width = nchar(old), side = "right", pad = " ")
+		ann$prefix_first[row] <- prefix
+		ann$line_number[row] <- fresh[k]
+	}
 	ann
 }
 
