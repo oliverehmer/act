@@ -605,6 +605,7 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	is_pause_only <- function(x) {
 		.is_pause_only_content(x, anchor_char_set)
 	}
+	if (isTRUE(pause_only)) ann <- .open_marks_to_next_line(ann, anchor_char_set)
 	main_fragment_starts <- ann$startsec[ann$is_main]
 	if (nrow(ann) < 2) {
 		ann <- .attach_symbol_time_tables(ann, NULL, anchor_char_set)
@@ -796,6 +797,69 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	ann
 }
 
+# The gat mode prints one line per verbal annotation. An action that begins
+# exactly where the next annotation begins belongs to that line, but
+# transcribers type its opening mark in three ways: at the end of the
+# annotation before (once, as the mark that also closes the action before,
+# or twice) or at the start of the new one. All of them give one picture:
+# the opening mark stands at the start of the new line, behind its latch
+# (user decision 2026-12-01). A mark of the annotation before stays only
+# when an action of a layer closes there.
+.open_marks_to_next_line <- function(ann, anchor_char_set) {
+	tolerance <- 0.05
+	edge_chars <- c(anchor_char_set, "=")
+	is_edge <- function(g) g %in% edge_chars | stringr::str_detect(g, "^\\s$")
+	main_rows <- which(ann$is_main & !is.na(ann$content))
+	layer_rows <- which(!ann$is_main & !is.na(ann$content) & !is.na(ann$align_chars) &
+	                    !(ann$align_mode %in% "point"))
+	layer_marks <- lapply(layer_rows, function(r) {
+		g <- helper_text_graphemes_split(ann$content[r])
+		g <- g[!stringr::str_detect(g, "^\\s$")]
+		chars <- strsplit(ann$align_chars[r], "")[[1]]
+		list(open = if (length(g) > 0 && g[1] %in% chars) g[1] else NA_character_,
+		     close = if (length(g) > 0 && g[length(g)] %in% chars) g[length(g)] else NA_character_)
+	})
+	for (k in seq_along(layer_rows)) {
+		mark <- layer_marks[[k]]$open
+		if (is.na(mark)) next
+		started <- ann$startsec[layer_rows[k]]
+		for (second in main_rows[abs(ann$startsec[main_rows] - started) <= tolerance]) {
+			text_b <- helper_text_graphemes_split(ann$content[second])
+			lead_block <- text_b[seq_len(.verbal_head_end(text_b, anchor_char_set))]
+			if (mark %in% lead_block) next
+			first <- main_rows[main_rows != second &
+			                   ann$tierName[main_rows] == ann$tierName[second] &
+			                   abs(ann$endsec[main_rows] - ann$startsec[second]) <= tolerance]
+			if (length(first) != 1L) next
+			text_a <- helper_text_graphemes_split(ann$content[first])
+			words_a <- which(!is_edge(text_a))
+			if (length(words_a) == 0) next
+			trail_from <- max(words_a) + 1L
+			typed <- which(seq_along(text_a) >= trail_from & text_a == mark)
+			if (length(typed) == 0) next
+			closes <- any(vapply(seq_along(layer_rows), function(j) {
+				identical(layer_marks[[j]]$close, mark) &&
+					abs(ann$endsec[layer_rows[j]] - ann$endsec[first]) <= tolerance
+			}, logical(1)))
+			surplus <- length(typed) - if (closes) 1L else 0L
+			if (surplus > 0L) {
+				text_a <- text_a[-utils::tail(typed, surplus)]
+				ann$content[first] <- paste(text_a, collapse = "")
+			}
+			latches <- 0L
+			while (latches < length(text_b) &&
+			       (text_b[latches + 1L] == "=" ||
+			        stringr::str_detect(text_b[latches + 1L], "^\\s$"))) {
+				latches <- latches + 1L
+			}
+			ann$content[second] <- paste(c(text_b[seq_len(latches)], mark,
+			                               text_b[seq_len(length(text_b) - latches) + latches]),
+			                             collapse = "")
+		}
+	}
+	ann
+}
+
 # The gat mode numbers the verbal annotations before consecutive pause
 # annotations are joined into one line: the number of a joined annotation
 # was lost with it and the count jumped (01, 03; user report 2026-12-01).
@@ -918,6 +982,18 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 				if (!latch[g_idx]) leading_end <- g_idx
 				g_idx <- g_idx + 1L
 			}
+			# The opener of a GAT comment ("<<all>") is no talk either: a mark
+			# typed behind it opens the annotation like one typed in front of
+			# it (test file 206_003, 2026-12-01).
+			if (isTRUE(ann$is_main[r])) {
+				head_end <- .verbal_head_end(graphemes, time_chars)
+				head_marks <- which(graphemes %in% time_chars &
+				                    seq_along(graphemes) <= head_end)
+				if (length(head_marks) > 0) {
+					leading_end <- max(leading_end, max(head_marks))
+					latch[seq_len(head_end)] <- !(graphemes[seq_len(head_end)] %in% time_chars)
+				}
+			}
 			word_positions <- which(!(graphemes %in% time_chars) & !latch &
 			                        !stringr::str_detect(graphemes, "^\\s$"))
 			trailing_from <- if (length(word_positions) == 0) {
@@ -960,6 +1036,32 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	}
 	ann$symbol_times_table <- tables
 	ann
+}
+
+# How far the head of a verbal annotation reaches before talk begins: marks,
+# latches, blanks and the openers of GAT comments ("<<all>") are no talk.
+# Returns the index of the last grapheme of the head, 0 when talk begins at
+# once.
+.verbal_head_end <- function(graphemes, mark_chars) {
+	n <- length(graphemes)
+	p <- 0L
+	while (p < n) {
+		g <- graphemes[p + 1L]
+		if (g %in% mark_chars || g == "=" || stringr::str_detect(g, "^\\s$")) {
+			p <- p + 1L
+			next
+		}
+		if (g == "<" && p + 2L <= n && graphemes[p + 2L] == "<") {
+			closing <- which(graphemes == ">" & seq_len(n) > p + 2L)[1]
+			if (!is.na(closing) && closing > p + 3L &&
+			    !any(graphemes[(p + 3L):(closing - 1L)] == "<")) {
+				p <- closing
+				next
+			}
+		}
+		break
+	}
+	p
 }
 
 # ===== INDENT ALIGNMENT (F9, user rule 2026-08-13) =====
