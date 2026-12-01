@@ -3579,6 +3579,8 @@ compute_mm_symbol_matches <- function(ann, ref_main) {
 	skip_penalty <- 1.5
 	handover_tolerance <- 0.02
 	main_rows_all <- which(ann$is_main)
+	mark_chars <- unique(unlist(strsplit(
+		ann$align_chars[!is.na(ann$align_chars)], "")))
 	if (length(main_rows_all) == 0) return(empty)
 
 	# Per-fragment times when the row was concatenated (score mode), plain
@@ -3595,7 +3597,10 @@ compute_mm_symbol_matches <- function(ann, ref_main) {
 			if (nrow(hits) == 0) return(NULL)
 			return(data.frame(char = hits$char, occurrence = hits$occurrence,
 			                  time = hits$time, index = hits$index,
-			                  trailing = hits$trailing_candidate))
+			                  trailing = hits$trailing_candidate,
+			                  leading = hits$flush_candidate,
+			                  fragment_start = hits$fragment_start,
+			                  fragment_end = hits$fragment_end))
 		}
 		graphemes <- helper_text_graphemes_split(ann$content[row])
 		hits <- which(graphemes %in% char_vector)
@@ -3614,7 +3619,10 @@ compute_mm_symbol_matches <- function(ann, ref_main) {
 		}
 		data.frame(char = graphemes[hits], occurrence = occurrence,
 		           time = times, index = hits,
-		           trailing = hits >= trailing_from)
+		           trailing = hits >= trailing_from,
+		           leading = FALSE,
+		           fragment_start = ann$startsec[row],
+		           fragment_end = ann$endsec[row])
 	}
 
 	used_main <- character(0)
@@ -3711,6 +3719,8 @@ compute_mm_symbol_matches <- function(ann, ref_main) {
 				if (nrow(seg_main) == 0) next
 				assignment <- monotone_match(seg_layer$time, seg_main$time,
 				                             row_penalty)
+				assignment <- .join_seam_twins(assignment, seg_layer, seg_main,
+					ann, mark_chars, handover_tolerance, row_penalty)
 				assignment <- .apply_edge_tie_break(assignment, seg_layer,
 					seg_main, ann, lead_index)
 				for (k in seq_along(assignment)) {
@@ -4035,16 +4045,22 @@ compute_mm_symbol_matches <- function(ann, ref_main) {
 		m_idx <- assignment[k]
 		symbol_time <- seg_layer$time[k]
 		closing <- isTRUE(seg_layer$trailing[k])
-		opening <- !closing && isTRUE(seg_layer$index[k] == lead_index)
+		# In a row joined from several annotations every annotation has an
+		# opening mark, and the edge of a verbal mark is the edge of ITS
+		# annotation, not of the joined row: without both, the open of an
+		# action that starts with an annotation went to the closing mark of
+		# the annotation before it (user file 706_002, 2026-12-01).
+		opening <- !closing && (isTRUE(seg_layer$index[k] == lead_index) ||
+		                        isTRUE(seg_layer$leading[k]))
 		if (!closing && !opening) next
 		fits <- function(j) {
 			if (closing) {
 				isTRUE(seg_main$trailing[j]) &&
-					abs(ann$endsec[seg_main$row[j]] - symbol_time) <=
+					abs(seg_main$fragment_end[j] - symbol_time) <=
 						tie_tolerance
 			} else {
 				!isTRUE(seg_main$trailing[j]) &&
-					abs(ann$startsec[seg_main$row[j]] - symbol_time) <=
+					abs(seg_main$fragment_start[j] - symbol_time) <=
 						tie_tolerance
 			}
 		}
@@ -4068,6 +4084,76 @@ compute_mm_symbol_matches <- function(ann, ref_main) {
 		assignment[k] <- free[which.min(abs(seg_main$time[free] - symbol_time))]
 	}
 	assignment
+}
+
+# Seam twins: in a row joined from several annotations the close of one
+# action and the open of the next stand side by side and mean ONE point in
+# time. Transcribers mark that point in the verbal line once or twice. With
+# two marks each twin has its own, and the plain matching finds them. With
+# one mark the row has a mark too many: the second twin then took the next
+# verbal mark, somewhere later in the talk, and the closing mark of the
+# following action was left without partner (user case 203_002,
+# 2026-12-01). Such a pair - its halves on two marks with talk between
+# them - is joined on the mark nearer in time, and the marks after it are
+# matched again. Pairs on two marks side by side stay as they are.
+.join_seam_twins <- function(assignment, seg_layer, seg_main, ann,
+                             mark_chars, tolerance, penalty) {
+	n <- nrow(seg_layer)
+	if (n < 2L) return(assignment)
+	k <- 2L
+	while (k <= n) {
+		twins <- isTRUE(seg_layer$trailing[k - 1L]) &&
+			seg_layer$index[k] == seg_layer$index[k - 1L] + 1L &&
+			abs(seg_layer$time[k] - seg_layer$time[k - 1L]) <= tolerance
+		split <- twins && !is.na(assignment[k - 1L]) && !is.na(assignment[k]) &&
+			assignment[k - 1L] != assignment[k] &&
+			!.marks_side_by_side(seg_main, assignment[k - 1L], assignment[k],
+			                     ann, mark_chars)
+		if (split) {
+			pair <- assignment[c(k - 1L, k)]
+			keep <- pair[which.min(abs(seg_main$time[pair] - seg_layer$time[k]))]
+			assignment[c(k - 1L, k)] <- keep
+			if (k < n) {
+				rest <- (k + 1L):n
+				assignment[rest] <- NA_integer_
+				if (keep < nrow(seg_main)) {
+					later <- (keep + 1L):nrow(seg_main)
+					assignment[rest] <- later[monotone_match(seg_layer$time[rest],
+						seg_main$time[later], penalty)]
+				}
+			}
+		}
+		k <- k + 1L
+	}
+	assignment
+}
+
+# Two verbal marks stand side by side when nothing but marks, latches and
+# blanks lies between them (within one row, or from the end of one row to
+# the start of the next row of the same tier).
+.marks_side_by_side <- function(seg_main, first, second, ann, mark_chars) {
+	if (first > second) {
+		swap <- first
+		first <- second
+		second <- swap
+	}
+	row_a <- seg_main$row[first]
+	row_b <- seg_main$row[second]
+	text_a <- helper_text_graphemes_split(ann$content[row_a])
+	between <- if (row_a == row_b) {
+		if (seg_main$index[second] <= seg_main$index[first]) return(FALSE)
+		text_a[seq_len(seg_main$index[second] - seg_main$index[first] - 1L) +
+		       seg_main$index[first]]
+	} else {
+		if (!identical(as.character(ann$tierName[row_a]),
+		               as.character(ann$tierName[row_b]))) return(FALSE)
+		text_b <- helper_text_graphemes_split(ann$content[row_b])
+		c(text_a[seq_len(length(text_a) - seg_main$index[first]) +
+		         seg_main$index[first]],
+		  text_b[seq_len(seg_main$index[second] - 1L)])
+	}
+	all(between %in% mark_chars | between == "=" |
+	    stringr::str_detect(between, "^\\s$"))
 }
 
 .remap_rect_directives <- function(directives, merge_map, row) {
