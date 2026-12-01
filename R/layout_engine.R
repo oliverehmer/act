@@ -649,7 +649,12 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 		    !is.na(ann$content[previous])) {
 			gap <- ann$startsec[i] - ann$endsec[previous]
 			seam_i <- if (ann$is_main[i]) seam_tolerance else layer_seam
-			if (i %in% unmarked_seams && gap <= seam_i) {
+			if (ann$is_main[i] && !is.null(ann$number_lines) &&
+			    !identical(isTRUE(ann$number_lines[i]),
+			               isTRUE(ann$number_lines[previous]))) {
+				# the line that begins the numbering starts a row of its own
+				join <- FALSE
+			} else if (i %in% unmarked_seams && gap <= seam_i) {
 				join <- TRUE
 			} else if (isTRUE(pause_only) &&
 			    (!ann$is_main[i] ||
@@ -5962,6 +5967,9 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 		}
 	}
 
+	# ===== START OF THE NUMBERING =====
+	ann <- .number_start_split(ann)
+
 	# ===== SORT: time + tier order =====
 	tier_order <- match(ann$tierName, t@tiers$name)
 	tier_order[is.na(tier_order)] <- 999L
@@ -6066,6 +6074,9 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 			ann$format.align.mode[mode_hit] <- unname(align_modes[mode_idx[mode_hit]])
 		}
 	}
+
+	# in front of the mark for the start of the numbering no line is numbered
+	ann$format.line.nr.show[ann$format.before.numbering] <- FALSE
 
 	# ===== LINE NUMBERS =====
 	ann$line <- ""
@@ -6386,6 +6397,7 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 		space_after   = ann$format.insert.space.after,
 		style         = ann$format.style,
 		number_lines  = ann$format.line.nr.show & ann$format.is.main,
+		number_start_extra = ann$format.number.start.extra,
 		sigle         = ifelse(ann$format.is.main, ann$format.acronym, NA_character_),
 		sigle_start   = nchar(ann$spacebefore) + nchar(ann$format.line.nr) +
 			nchar(line_sep) + 1L,
@@ -6471,6 +6483,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 		.report_findings_unpaired_bracket(result),
 		.report_findings_empty_bracket_pair(result),
 		.report_findings_cluster_split(result),
+		.report_findings_number_start(result),
 		.report_findings_mixed_wrap(result),
 		.report_findings_degraded(result),
 		.report_findings_overflow(result, text_body_width),
@@ -6686,6 +6699,23 @@ build_alignment_report <- function(result, plan, transcript_name,
 			                      splits$cluster[k], splits$cluster[k]),
 			advice = paste0("Add the missing symbols to one verbal annotation in ELAN, ",
 			                "or split\n    the cluster in the layer annotation."))
+	}
+	out
+}
+
+.report_findings_number_start <- function(result) {
+	if (is.null(result$number_start_extra)) return(list())
+	out <- list()
+	for (row in which(result$number_start_extra %in% TRUE)) {
+		out[[length(out) + 1]] <- list(
+			id = "A9", title = "Second mark for the start of the numbering",
+			row = row, char = NA_character_, occurrence = NA_integer_,
+			tier = result$tierName[row],
+			startsec = result$startsec[row], endsec = result$endsec[row],
+			description = paste0("The transcript holds more than one mark for the start of ",
+			                     "the line numbers.\n  The first one counts, this one was ",
+			                     "ignored."),
+			advice = "Remove the mark here, or the earlier one, in ELAN.")
 	}
 	out
 }
@@ -7298,6 +7328,57 @@ helper_layout_render <- function(t,
 		insertArrowStartsec   = insertArrowStartsec,
 		insertArrowEndsec     = insertArrowEndsec,
 		insertArrowTierName   = insertArrowTierName)
+}
+
+# The mark for the start of the numbering (option
+# act.layout.numberstart.char): everything in front of it is printed
+# without line numbers, the line it stands in is line 01. Inside a verbal
+# annotation the annotation is cut in two at the mark, so the second part
+# starts a line of its own in both modes (gat: one line per annotation;
+# mondada: a numbered row never joins an unnumbered one). The first mark
+# of the verbal tiers counts, a further one is flagged for the report; the
+# mark is never printed, wherever it stands.
+.number_start_split <- function(ann) {
+	ann$format.before.numbering <- FALSE
+	ann$format.number.start.extra <- FALSE
+	mark <- getOption("act.layout.numberstart.char", "\u2460")
+	if (length(mark) != 1 || is.na(mark) || !nzchar(mark) || nrow(ann) == 0) return(ann)
+	holds <- !is.na(ann$content) &
+		stringr::str_detect(ann$content, stringr::fixed(mark))
+	if (!any(holds)) return(ann)
+	in_main <- which(holds & ann$format.is.main)
+	from_time <- NA_real_
+	if (length(in_main) > 0) {
+		first <- in_main[order(ann$startsec[in_main], in_main)][1]
+		graphemes <- helper_text_graphemes_split(ann$content[first])
+		at <- which(graphemes == mark)[1]
+		ann$format.number.start.extra[setdiff(in_main, first)] <- TRUE
+		if (sum(graphemes == mark) > 1L) ann$format.number.start.extra[first] <- TRUE
+		before <- graphemes[seq_len(at - 1L)]
+		after <- graphemes[seq_len(length(graphemes) - at) + at]
+		talk <- function(g) any(!stringr::str_detect(g[g != mark], "^\\s$"))
+		if (talk(before) && talk(after)) {
+			cut <- ann$startsec[first] + (ann$endsec[first] - ann$startsec[first]) *
+				(at - 1L) / max(length(graphemes) - 1L, 1L)
+			second <- ann[first, , drop = FALSE]
+			second$content <- paste(after, collapse = "")
+			second$startsec <- cut
+			ann$content[first] <- paste(before, collapse = "")
+			ann$endsec[first] <- cut
+			ann <- rbind(ann, second)
+			from_time <- cut
+		} else if (talk(before)) {
+			# the mark closes its annotation: the next line is line 01
+			from_time <- ann$endsec[first]
+		} else {
+			from_time <- ann$startsec[first]
+		}
+	}
+	ann$content <- stringr::str_replace_all(ann$content, stringr::fixed(mark), "")
+	if (!is.na(from_time)) {
+		ann$format.before.numbering <- ann$startsec < from_time - 1e-9
+	}
+	ann
 }
 
 # Works on a resolved layout (see .style_layout), so export_docx and

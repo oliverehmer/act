@@ -208,6 +208,11 @@
 		group       = "layout",
 		description = "Line cap of the automatic rectangle layout for layer descriptions: 0 disables rectangles entirely (manual markers included), 1 disables only the automatic ones, 2 and more allow automatic rectangles up to that many lines. Default 1: only the manual markers draw rectangles"
 	),
+	act.layout.numberstart.char = list(
+		value       = "\u2460",
+		group       = "layout",
+		description = "Character in the content of a verbal annotation that marks where the line numbers of a print transcript begin: everything in front of it is printed without line numbers, the line it stands in is line 01 (inside an annotation the line breaks at the character); the first one counts, the character itself is not printed (corpus convention - do not change mid-project)"
+	),
 	act.layout.linebreak.char = list(
 		value       = "\u23ce",
 		group       = "layout",
