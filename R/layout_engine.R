@@ -128,6 +128,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		                                        all_anchor_chars, time_tolerance,
 		                                        point_chars, time_tolerance_point)
 		ann <- .apply_unfold_breaks(ann, no_fold, merge_map)
+		ann$hanging_marks <- .main_hanging_marks(ann, setdiff(all_anchor_chars, "["))
 		ann <- apply_mm_span_stretch(ann, mm_matches, all_anchor_chars, merge_map,
 		                             preliminary, text_body_width)
 		preliminary <- .render_main_positions(ann, pairs, text_body_width,
@@ -250,6 +251,10 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		if (isTRUE(ann$is_main[i])) {
 			result$lines <- .collapse_latch_in_lines(result$lines,
 			                                         all_anchor_chars)
+			result$lines <- .keep_marks_on_words(
+				result$lines, setdiff(all_anchor_chars, "["),
+				nchar(ann$prefix_cont[i]),
+				if (is.null(ann$hanging_marks)) NULL else ann$hanging_marks[[i]])
 			result$lines <- .drop_space_after_leading_mark(
 				result$lines, all_anchor_chars, nchar(ann$prefix_cont[i]))
 			result$lines <- .duplicate_latch_at_break(
@@ -363,6 +368,9 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			arrow_mode   = arrow_mode,
 			pair_mode    = identical(ann$align_mode[i], "bracket"))
 		result$lines <- .collapse_latch_in_lines(result$lines, all_anchor_chars)
+		result$lines <- .keep_marks_on_words(result$lines,
+			setdiff(all_anchor_chars, "["), nchar(ann$prefix_cont[i]),
+			if (is.null(ann$hanging_marks)) NULL else ann$hanging_marks[[i]])
 		result$lines <- .drop_space_after_leading_mark(result$lines,
 			all_anchor_chars, nchar(ann$prefix_cont[i]))
 		result$lines <- gsub(KEEP_TOGETHER_CHAR, " ", result$lines,
@@ -2256,6 +2264,94 @@ tokenize_content <- function(text) {
 		}
 	}
 	lines
+}
+
+# A mark typed at the end of a word hangs on that word ("que+ es": the way
+# Mondada writes a closing or shared symbol, conventions 6.0.1, examples 13
+# to 15). The widening puts its blanks between word and mark, and the rule
+# above then glued the freed mark to the NEXT word: "que   +es" - the mark
+# had changed its word (user decision 2026-12-01). In the wrapped line the
+# blanks move in front of the word instead: "   que+ es". Nothing else
+# moves, so every mark keeps its column and no line breaks differently -
+# done in the widening itself, the blanks fell into line breaks and tore
+# overlap brackets (measured on 211_002 and 206_003). Only where text
+# follows on the line (at the line end the mark cannot change its word and
+# the talk stays in one piece) and only for a word without marks or
+# brackets of its own (their columns must not move).
+.keep_marks_on_words <- function(lines, mark_chars, prefix_width, hanging) {
+	if (length(hanging) == 0 || length(lines) == 0) return(lines)
+	split_lines <- lapply(lines, helper_text_graphemes_split)
+	in_body <- function(graphemes) {
+		seq_along(graphemes) > prefix_width & graphemes %in% mark_chars
+	}
+	# the occurrences are counted over the row; a row whose printed marks
+	# differ from the recorded ones (a fold, a doubled mark) is left alone
+	printed <- unlist(lapply(split_lines, function(g) g[in_body(g)]))
+	if (!identical(as.integer(table(printed)[names(attr(hanging, "totals"))]),
+	               as.integer(attr(hanging, "totals")))) {
+		return(lines)
+	}
+	seen <- stats::setNames(integer(length(mark_chars)), mark_chars)
+	for (k in seq_along(split_lines)) {
+		graphemes <- split_lines[[k]]
+		n <- length(graphemes)
+		is_mark <- in_body(graphemes)
+		changed <- FALSE
+		for (at in which(is_mark)) {
+			seen[graphemes[at]] <- seen[graphemes[at]] + 1L
+			if (at > 1L && is_mark[at - 1L]) next
+			if (!(paste(graphemes[at], seen[graphemes[at]]) %in% hanging)) next
+			if (at - 1L <= prefix_width || graphemes[at - 1L] != " ") next
+			blank_start <- at - 1L
+			while (blank_start - 1L > prefix_width &&
+			       graphemes[blank_start - 1L] == " ") {
+				blank_start <- blank_start - 1L
+			}
+			word_end <- blank_start - 1L
+			if (word_end <= prefix_width) next
+			word_start <- word_end
+			while (word_start - 1L > prefix_width &&
+			       graphemes[word_start - 1L] != " ") {
+				word_start <- word_start - 1L
+			}
+			word <- graphemes[word_start:word_end]
+			if (any(word %in% c(mark_chars, "[", "]"))) next
+			cluster_end <- at
+			while (cluster_end < n && is_mark[cluster_end + 1L]) {
+				cluster_end <- cluster_end + 1L
+			}
+			if (cluster_end >= n ||
+			    all(graphemes[(cluster_end + 1L):n] == " ")) next
+			graphemes[word_start:(at - 1L)] <- c(
+				rep(" ", at - blank_start), word)
+			changed <- TRUE
+		}
+		if (changed) lines[k] <- paste(graphemes, collapse = "")
+	}
+	lines
+}
+
+# Which marks of a verbal row hang on a word, read from the text BEFORE the
+# widening: the first mark of a cluster that follows talk directly - no
+# blank, no pause bracket, no line break mark. Keys "char occurrence".
+.main_hanging_marks <- function(ann, mark_chars) {
+	lapply(seq_len(nrow(ann)), function(i) {
+		if (!isTRUE(ann$is_main[i]) || is.na(ann$text[i])) return(NULL)
+		graphemes <- helper_text_graphemes_split(ann$text[i])
+		is_mark <- graphemes %in% mark_chars
+		if (!any(is_mark)) return(NULL)
+		marks <- graphemes[is_mark]
+		occurrence <- .running_occurrence(marks)
+		position <- which(is_mark)
+		first_of_cluster <- position == 1L | !is_mark[pmax(position - 1L, 1L)]
+		before <- ifelse(position > 1L, graphemes[pmax(position - 1L, 1L)], " ")
+		hangs <- first_of_cluster & position > 1L &
+			!stringr::str_detect(before, "^\\s$") &
+			!(before %in% c(")", HARD_BREAK_CHAR))
+		keys <- paste(marks, occurrence)[hangs]
+		attr(keys, "totals") <- table(marks)
+		keys
+	})
 }
 
 # GAT latching across a line break is written on BOTH sides: the line ends
