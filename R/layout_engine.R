@@ -752,6 +752,22 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			if (!is.null(ann$space_after)) {
 				ann$space_after[previous] <- ann$space_after[i]
 			}
+			# A turn that opens with a pause took the empty sigle of that
+			# pause for the whole joined row - its talk stood without a
+			# speaker. The row carries the sigle of its first talk instead
+			# (user rule 2026-12-01).
+			if (isTRUE(ann$is_main[i]) && !is.null(ann$pause_only) &&
+			    !is.null(ann$sigle) && !is.null(ann$sigle_start)) {
+				if (isTRUE(ann$pause_only[previous]) && !isTRUE(ann$pause_only[i])) {
+					ann$sigle[previous] <- ann$sigle[i]
+					ann$prefix_first[previous] <- paste0(
+						substr(ann$prefix_first[previous], 1L,
+						       ann$sigle_start[previous] - 1L),
+						ann$sigle[i])
+				}
+				ann$pause_only[previous] <- isTRUE(ann$pause_only[previous]) &&
+					isTRUE(ann$pause_only[i])
+			}
 			keep[i] <- FALSE
 		} else {
 			last_of_tier[[tier]] <- i
@@ -1766,17 +1782,20 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 			}
 			point_buffer <<- list()
 		}
-		emit_layer_lines <- function(row, selected) {
+		emit_layer_lines <- function(row, selected, talk_above = TRUE) {
 			lines_row <- result$rendered_lines[[row]][selected]
 			# Mondada (Conventions for multimodal transcription, examples
 			# 10, 12, 19): the label is DROPPED when the actor is the
 			# speaker of the verbal line above. label_mode = "always"
 			# keeps it on every layer line instead.
+			# A printed line of pauses only names no speaker, so nobody
+			# "is the speaker" there: every layer line below it keeps its
+			# label (user rule 2026-12-01).
 			actor <- tolower(sub("#.*$", "", result$tierName[row]))
 			speaker <- tolower(sub("#.*$", "", result$tierName[main_row]))
 			needs_label <- identical(label_mode, "always") ||
 				identical(result$align_mode[row], "point") ||
-				!identical(actor, speaker)
+				!identical(actor, speaker) || !isTRUE(talk_above)
 			lines_row <- vapply(lines_row, function(line) {
 				if (needs_label) {
 					.with_row_label(line, result$prefix_first[row],
@@ -1792,6 +1811,8 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 			selected <- which(assignments[[g]] == 0L)
 			if (length(selected) > 0) emit_layer_lines(block_rows[g], selected)
 		}
+		main_talk <- .main_lines_have_talk(main_lines,
+			nchar(result$prefix_cont[main_row]), mm_chars)
 		for (k in seq_len(n_main)) {
 			emit(main_row, main_lines[k], out_group)
 			for (g in seq_along(block_rows)) {
@@ -1806,7 +1827,7 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 						anchored = !is.null(homes[[row]]))
 					next
 				}
-				emit_layer_lines(row, selected)
+				emit_layer_lines(row, selected, talk_above = main_talk[k])
 			}
 			flush_points()
 			for (c_idx in which(child_line == k)) {
@@ -1866,6 +1887,59 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 				       nchar(plan$line[i])))
 		} else {
 			seen <- c(seen, key)
+		}
+	}
+	plan
+}
+
+# Which printed verbal lines carry talk: a line of pauses and annotation
+# symbols only does not (the same test that joins pause runs). The overlap
+# bracket is no such symbol here: a line holding a lone "[" keeps its sigle.
+.main_lines_have_talk <- function(lines, pad, mm_chars) {
+	vapply(lines, function(line) {
+		!is.na(line) &&
+			!.is_pause_only_content(substr(line, pad + 1L, nchar(line)), mm_chars)
+	}, logical(1), USE.NAMES = FALSE)
+}
+
+# The sigle of a verbal row stands on its first printed line WITH talk; a
+# printed line of pauses only carries none (Mondada: a pause belongs to no
+# speaker). The renderer writes the sigle on the first printed line of the
+# row, whatever that line holds - a turn broken after its opening pause
+# showed "TeaL: (0.4)" and left the talk below without a speaker (user rule
+# 2026-12-01). Runs on the plan: only there the printed lines are final.
+.apply_main_sigles <- function(plan, result) {
+	if (is.null(result$sigle) || is.null(result$sigle_start) || nrow(plan) == 0) {
+		return(plan)
+	}
+	mm_chars <- unique(unlist(
+		lapply(result$align_chars[!is.na(result$align_chars)],
+		       function(x) strsplit(x, "")[[1]])))
+	main_rows <- unique(plan$row[result$is_main[plan$row] %in% TRUE])
+	positions_of <- split(seq_len(nrow(plan)), plan$row)
+	for (r in main_rows) {
+		sigle <- result$sigle[r]
+		if (is.na(sigle) || !nzchar(stringr::str_trim(sigle))) next
+		from <- result$sigle_start[r]
+		to <- from + nchar(sigle) - 1L
+		pad <- nchar(result$prefix_cont[r])
+		if (is.na(from) || to > pad) next
+		positions <- positions_of[[as.character(r)]]
+		talk <- .main_lines_have_talk(plan$line[positions], pad, mm_chars)
+		target <- if (any(talk)) positions[which(talk)[1]] else NA_integer_
+		for (p in positions) {
+			line <- plan$line[p]
+			if (is.na(line) || nchar(line) < to) next
+			here <- substr(line, from, to)
+			field <- if (!is.na(target) && p == target) {
+				sigle
+			} else if (identical(here, sigle)) {
+				strrep(" ", nchar(sigle))
+			} else {
+				here
+			}
+			plan$line[p] <- paste0(substr(line, 1L, from - 1L), field,
+			                       substr(line, to + 1L, nchar(line)))
 		}
 	}
 	plan
@@ -5473,6 +5547,32 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 	ann$speaker <- ann$tierName
 	trppauses_pos <- stringr::str_detect(ann$content, options()$act.pauseIdentifierGATRegEx)
 	trppauses_pos[is.na(trppauses_pos)] <- FALSE
+	# A pause stays a pause when annotation symbols stand in it ("(0.2)+(0.3)"):
+	# the plain pattern above took such a line for talk and gave it the
+	# speaker's sigle (user rule 2026-12-01).
+	pause_marks <- unique(unlist(strsplit(
+		ann$format.align.char[!is.na(ann$format.align.char)], "")))
+	# the layout marks (line break, keep together, rectangle) are no talk
+	pause_text <- ann$content
+	for (control_char in c(getOption("act.layout.linebreak.char", HARD_BREAK_CHAR),
+	                       HARD_BREAK_CHAR,
+	                       getOption("act.layout.keeptogether.char", "\u203f"))) {
+		if (nzchar(control_char)) {
+			pause_text <- stringr::str_replace_all(pause_text,
+				stringr::fixed(control_char), "")
+		}
+	}
+	rectangle_mark <- getOption("act.layout.rectangle.char", "\u25ad")
+	if (nzchar(rectangle_mark)) {
+		pause_text <- stringr::str_replace_all(pause_text,
+			paste0("\\Q", rectangle_mark, "\\E[0-9]*"), "")
+	}
+	marked_pause <- ann$format.is.main & !is.na(pause_text) &
+		nzchar(stringr::str_trim(pause_text)) &
+		vapply(pause_text, .is_pause_only_content, logical(1),
+		       anchor_char_set = pause_marks, USE.NAMES = FALSE)
+	marked_pause[is.na(marked_pause)] <- FALSE
+	trppauses_pos <- trppauses_pos | marked_pause
 	if (length(trppauses_pos) > 0) {
 		ann$speaker[trppauses_pos] <- "%TRPPAUSE%$(\u00a7($&\u00a7%/%"
 	}
@@ -5751,7 +5851,11 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 		show          = ann$format.show,
 		space_after   = ann$format.insert.space.after,
 		style         = ann$format.style,
-		number_lines  = ann$format.line.nr.show & ann$format.is.main
+		number_lines  = ann$format.line.nr.show & ann$format.is.main,
+		sigle         = ifelse(ann$format.is.main, ann$format.acronym, NA_character_),
+		sigle_start   = nchar(ann$spacebefore) + nchar(ann$format.line.nr) +
+			nchar(line_sep) + 1L,
+		pause_only    = ann$format.is.main & trppauses_pos
 	)
 	engine_ann$rect_directives <- ann$rect_directives
 
@@ -6720,6 +6824,7 @@ helper_layout_render <- function(t,
 		                               layer_order = layerOrder,
 		                               wrap_marker = wrap_marker,
 		                               layer_at_fragment_end = identical(layout_mode, "mondada"))
+		plan <- .apply_main_sigles(plan, result)
 		plan <- .apply_resume_markers(plan, result, prep$engine_width)
 		if (identical(layout_mode, "mondada")) {
 			plan <- apply_mondada_line_numbers(plan, result,

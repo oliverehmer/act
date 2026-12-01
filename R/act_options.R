@@ -191,7 +191,7 @@
 	act.layout.label.mode = list(
 		value       = "mondada",
 		group       = "layout",
-		description = "Tier label mode for multimodal layer lines: 'mondada' (label dropped when actor is the speaker) or 'always'"
+		description = "Tier label mode for multimodal layer lines: 'mondada' (label dropped when the actor is the speaker of a printed line with talk; below a line of pauses only every layer line keeps its label) or 'always'"
 	),
 	act.layout.keeptogether.char = list(
 		value       = "\u203f",
