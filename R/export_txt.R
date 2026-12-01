@@ -16,7 +16,7 @@
 #' @param headerSubtitle Character string; text  used as sub title.
 #' @param headerDescription Character string; text used as description after sub title.
 #' @param headerInsertSource Logical; if \code{TRUE} standard information about the source and location of the sequence will be inserted after the heading.
-#' @param layerOrder Vector of character strings; order of the multimodal layers within a block. \code{NULL} keeps the tier order of the annotation file.
+#' @param layerOrder Vector of character strings; order of the layers within a block. An entry stands for its layer and for every layer that continues it after a separator (\code{"trans"} also covers \code{"trans-en"}); a layer named exactly keeps its own entry. \code{NULL} keeps the tier order of the annotation file.
 #' @param report Logical; if \code{TRUE} and \code{pathOutput} is set, an alignment report is written next to the output file.
 #' @param pathReport Character string; explicit path for the alignment report.
 #' @param mainTierNames Vector of character strings; exact names of the tiers to treat as main tiers. \code{NULL} derives the main flag from the tier styles of the profile; without any tier style every tier counts as a main tier.

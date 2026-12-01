@@ -55,7 +55,7 @@ export_docx(
 
 \item{headerInsertSource}{Logical; if \code{TRUE} standard information about the source and location of the sequence will be inserted after the heading.}
 
-\item{layerOrder}{Vector of character strings; order of the multimodal layers within a block. \code{NULL} keeps the tier order of the annotation file.}
+\item{layerOrder}{Vector of character strings; order of the layers within a block. An entry stands for its layer and for every layer that continues it after a separator (\code{"trans"} also covers \code{"trans-en"}); a layer named exactly keeps its own entry. \code{NULL} keeps the tier order of the annotation file.}
 
 \item{report}{Logical; if \code{TRUE} and \code{pathOutput} is set, an alignment report is written next to the output file.}
 

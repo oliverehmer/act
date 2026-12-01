@@ -60,7 +60,7 @@ export_printtranscript(...)
 
 \item{collapse}{Logical; if \code{FALSE} a vector will be created, each element corresponding to one annotation. if \code{TRUE} a single string will be created, collapsed by linebreaks \\n.}
 
-\item{layerOrder}{Vector of character strings; order of the multimodal layers within a block. \code{NULL} keeps the tier order of the annotation file.}
+\item{layerOrder}{Vector of character strings; order of the layers within a block. An entry stands for its layer and for every layer that continues it after a separator (\code{"trans"} also covers \code{"trans-en"}); a layer named exactly keeps its own entry. \code{NULL} keeps the tier order of the annotation file.}
 
 \item{report}{Logical; if \code{TRUE} and \code{pathOutput} is set, an alignment report is written next to the output file.}
 

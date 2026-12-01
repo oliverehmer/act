@@ -1494,8 +1494,7 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 		if (is.null(layer_order)) {
 			layer_rank <- rep(0L, length(layer))
 		} else {
-			layer_rank <- match(layer, layer_order)
-			layer_rank[is.na(layer_rank)] <- length(layer_order) + 1L
+			layer_rank <- .layer_order_rank(layer, layer_order)
 		}
 		is_picture <- vapply(rows, function(r) {
 			identical(result$align_mode[r], "point")
@@ -1870,6 +1869,35 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 		}
 	}
 	plan
+}
+
+# An entry of the layer order stands for its layer and for every layer that
+# continues it after a separator: the caller hands over "trans", the tier is
+# "teal#trans-en". Compared word for word such a layer took the last rank and
+# was printed behind the speaker's own multimodal lines (user report
+# 2026-12-01). A layer named exactly keeps its rank; otherwise the longest
+# entry it starts with counts ("mm-body-left" follows "mm-body", not "mm"),
+# and a letter or digit after the entry is no continuation ("transfer" is
+# not "trans").
+.layer_order_rank <- function(layers, layer_order) {
+	layer_order <- as.character(unlist(layer_order))
+	rank <- match(layers, layer_order)
+	entry_length <- nchar(layer_order)
+	for (i in which(is.na(rank))) {
+		layer <- layers[i]
+		if (is.na(layer)) next
+		next_char <- substr(rep(layer, length(layer_order)), entry_length + 1L,
+		                    entry_length + 1L)
+		continues <- nzchar(layer_order) & startsWith(layer, layer_order) &
+			!stringr::str_detect(next_char, "^[\\p{L}\\p{N}]")
+		continues[is.na(continues)] <- FALSE
+		if (any(continues)) {
+			hits <- which(continues)
+			rank[i] <- hits[which.max(entry_length[hits])]
+		}
+	}
+	rank[is.na(rank)] <- length(layer_order) + 1L
+	rank
 }
 
 # Two printed layer lines of the same tier share one line when their
@@ -6588,7 +6616,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 #' @param filterTierNames Vector of character strings; names of the tiers to include.
 #' @param filterSectionStartsec Numeric; start of a section in seconds.
 #' @param filterSectionEndsec Numeric; end of a section in seconds.
-#' @param layerOrder Vector of character strings; order of the multimodal layers within a block. \code{NULL} keeps the tier order of the annotation file.
+#' @param layerOrder Vector of character strings; order of the layers within a block. An entry stands for its layer and for every layer that continues it after a separator (\code{"trans"} also covers \code{"trans-en"}); a layer named exactly keeps its own entry. \code{NULL} keeps the tier order of the annotation file.
 #' @param mainTierNames Vector of character strings; exact names of the tiers to treat as main tiers. \code{NULL} derives the main flag from the tier styles of the profile; without any tier style every tier counts as a main tier.
 #' @param alignChars Named vector of character strings; anchor characters per layer tier (names = tier names, values = the characters). \code{NULL} derives them from the tier styles of the profile. Catch-all multimodal tiers without an entry anchor on the union of all given characters.
 #' @param alignModes Named vector of character strings; alignment mode per layer tier (\code{"bracket"} for spans with open and close, \code{"point"} for single spots). \code{NULL} derives the mode from the tier styles of the profile; without any source the mode defaults to \code{"bracket"}.
