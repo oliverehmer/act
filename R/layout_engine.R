@@ -614,6 +614,7 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 		ann$fragments <- lapply(seq_len(nrow(ann)), function(i) {
 			data.frame(startsec = ann$startsec[i], endsec = ann$endsec[i],
 			           content = ann$content[i], sep_before = "",
+			           seam_blank = FALSE,
 			           stringsAsFactors = FALSE)
 		})
 		attr(ann, "main_fragment_starts") <- main_fragment_starts
@@ -626,6 +627,7 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	fragment_rows <- lapply(seq_len(nrow(ann)), function(i) {
 		data.frame(startsec = ann$startsec[i], endsec = ann$endsec[i],
 		           content = ann$content[i], sep_before = "",
+			           seam_blank = FALSE,
 		           stringsAsFactors = FALSE)
 	})
 	keep <- rep(TRUE, nrow(ann))
@@ -727,6 +729,18 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			layer_gap_join <- !ann$is_main[i] && gap > layer_seam
 			separator <- if (((left_glue && right_glue) || pause_glue) &&
 			                 !layer_gap_join) "" else " "
+			# A blank stands between the words of two verbal annotations also
+			# when marks stand on both sides of the seam: glued, the words ran
+			# together ("dos+" + "+tres" -> "dos+tres"). The marks stay with
+			# their words and still fold across this blank (user rule
+			# 2026-12-01). A latch means no gap and keeps the glue; beside a
+			# pause the mark itself separates (K4 above).
+			seam_blank <- FALSE
+			if (identical(separator, "") && ann$is_main[i] && left_glue && right_glue &&
+			    .seam_between_words(previous_g, next_g, anchor_char_set)) {
+				separator <- " "
+				seam_blank <- TRUE
+			}
 			# a joined plain layer separates its parts with the separator of
 			# its style (", "); none after a part that already ends in punctuation
 			if (!ann$is_main[i] && .layer_is_plain(ann$align_chars[i], ann$align_mode[i])) {
@@ -756,6 +770,7 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			# (user mock-up 207_024, 2026-08-17).
 			new_fragment <- fragment_rows[[i]][1, ]
 			new_fragment$sep_before <- separator
+			new_fragment$seam_blank <- seam_blank
 			new_fragment$content <- next_content
 			fragment_rows[[previous]] <- rbind(fragment_rows[[previous]],
 			                                   new_fragment)
@@ -958,6 +973,40 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	ann
 }
 
+# Whether the seam of two verbal annotations, marks on both sides, lies
+# between two words: no latch among the marks (a latch means no gap), and
+# neither neighbour of the marks is the bracket of a pause.
+.seam_between_words <- function(previous_g, next_g, mark_chars) {
+	edge <- c(mark_chars, "=")
+	left <- length(previous_g)
+	while (left >= 1L && previous_g[left] %in% edge) left <- left - 1L
+	right <- 1L
+	while (right <= length(next_g) && next_g[right] %in% edge) right <- right + 1L
+	if (left < 1L || right > length(next_g)) return(FALSE)
+	if (any(previous_g[seq_len(length(previous_g) - left) + left] == "=") ||
+	    any(next_g[seq_len(right - 1L)] == "=")) return(FALSE)
+	word <- function(g) !(g %in% c("(", ")")) && !stringr::str_detect(g, "^\\s$")
+	word(previous_g[left]) && word(next_g[right])
+}
+
+# Where in the text of a row the blanks stand that join two verbal
+# annotations across marks (flag seam_blank of the fragments). Checked
+# against the text: an offset that holds no blank counts for nothing.
+.seam_blank_positions <- function(ann, row, graphemes) {
+	fragments <- if (is.null(ann$fragments)) NULL else ann$fragments[[row]]
+	if (is.null(fragments) || is.null(fragments$seam_blank) ||
+	    !any(fragments$seam_blank %in% TRUE)) return(integer(0))
+	lengths <- vapply(seq_len(nrow(fragments)), function(f) {
+		if (is.na(fragments$content[f])) return(0L)
+		length(helper_text_graphemes_split(paste0(fragments$sep_before[f],
+		                                         fragments$content[f])))
+	}, integer(1))
+	starts <- cumsum(c(0L, lengths[-length(lengths)])) + 1L
+	positions <- starts[fragments$seam_blank %in% TRUE]
+	positions <- positions[positions <= length(graphemes)]
+	positions[graphemes[positions] == " "]
+}
+
 # GAT latching around a marker: "=#=" means one latch, not two - the "="
 # in front of the mark is dropped ("=#=" -> "#=", user rule 2026-08-14).
 .collapse_latch_around_marks <- function(ann, fragment_rows, anchor_char_set) {
@@ -1017,6 +1066,7 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 		fragments <- if (is.null(fragment_rows)) {
 			data.frame(startsec = ann$startsec[r], endsec = ann$endsec[r],
 			           content = ann$content[r], sep_before = "",
+			           seam_blank = FALSE,
 			           stringsAsFactors = FALSE)
 		} else {
 			fragment_rows[[r]]
@@ -5002,6 +5052,7 @@ apply_symbol_merge <- function(ann, anchor_char_set, mm_matches = NULL,
 		graphemes <- helper_text_graphemes_split(ann$content[r])
 		if (length(graphemes) == 0) next
 		keep <- rep(TRUE, length(graphemes))
+		seam_blanks <- .seam_blank_positions(ann, r, graphemes)
 		occ_original <- list()
 		occ_merged <- list()
 		map_row <- list()
@@ -5045,6 +5096,9 @@ apply_symbol_merge <- function(ann, anchor_char_set, mm_matches = NULL,
 				}
 				if (is.null(map_row[[g]])) map_row[[g]] <- integer(0)
 				map_row[[g]][original] <- merged
+			} else if (g_idx %in% seam_blanks) {
+				# the blank the engine set between two annotations is no
+				# distance in time: the marks on its two sides are one cluster
 			} else if (g == "=") {
 				# Latching means "no gap": a "=" between two marks does not
 				# end the cluster, so "|=|" folds to one "|" under the
