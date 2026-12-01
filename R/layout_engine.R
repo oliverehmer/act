@@ -866,6 +866,14 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			if (is.na(fragments$content[f])) next
 			graphemes <- helper_text_graphemes_split(fragments$content[f])
 			hits <- which(graphemes %in% time_chars)
+			# A latch "=" at the edge of a verbal annotation is no talk: a
+			# mark typed beside it ("word+=" | "=+word") still stands AT the
+			# edge. Without this the mark sat one character inside, lost its
+			# edge flag and its exact edge time, and the close of one action
+			# and the open of the next both went to the same mark (user case
+			# 706_002, 2026-12-01).
+			latch <- if (isTRUE(ann$is_main[r])) graphemes == "=" else
+				rep(FALSE, length(graphemes))
 			leading_end <- 0L
 			g_idx <- 1L
 			while (g_idx <= length(graphemes) &&
@@ -873,11 +881,11 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 				g_idx <- g_idx + 1L
 			}
 			while (g_idx <= length(graphemes) &&
-			       graphemes[g_idx] %in% time_chars) {
-				leading_end <- g_idx
+			       (graphemes[g_idx] %in% time_chars || latch[g_idx])) {
+				if (!latch[g_idx]) leading_end <- g_idx
 				g_idx <- g_idx + 1L
 			}
-			word_positions <- which(!(graphemes %in% time_chars) &
+			word_positions <- which(!(graphemes %in% time_chars) & !latch &
 			                        !stringr::str_detect(graphemes, "^\\s$"))
 			trailing_from <- if (length(word_positions) == 0) {
 				1L
@@ -890,10 +898,19 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 				n <- occ_counter[[char]]
 				if (is.null(n)) n <- 0L
 				occ_counter[[char]] <- n + 1L
+				# Only the marks of the two edge blocks step over the latch;
+				# every mark inside keeps its interpolated time.
+				time_index <- if (hit <= leading_end) {
+					hit - sum(latch[seq_len(hit)])
+				} else if (hit >= trailing_from) {
+					hit + sum(latch[hit:length(graphemes)])
+				} else {
+					hit
+				}
 				rows_list[[length(rows_list) + 1]] <- data.frame(
 					char = char, occurrence = n + 1L,
 					time = fragments$startsec[f] +
-						duration * (hit - 1L) / max(length(graphemes) - 1L, 1L),
+						duration * (time_index - 1L) / max(length(graphemes) - 1L, 1L),
 					index = offset + hit,
 					fragment_start = fragments$startsec[f],
 					fragment_end = fragments$endsec[f],
