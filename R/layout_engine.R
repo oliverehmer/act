@@ -68,7 +68,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	pairs <- flattened$pairs
 
 	ref_main <- resolve_reference_main(ann)
-	mm_matches <- compute_mm_symbol_matches(ann, ref_main)
+	mm_matches <- compute_mm_symbol_matches(ann, ref_main,
+		tier_wide = !identical(layout_mode, "mondada"))
 	ann_updated <- attr(mm_matches, "ann_updated")
 	if (!is.null(ann_updated)) ann <- ann_updated
 
@@ -628,6 +629,16 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	})
 	keep <- rep(TRUE, nrow(ann))
 	last_of_tier <- list()
+	# gat keeps one row per layer annotation - except where one action hands
+	# over to the next at a point the verbal line does not mark: printed as
+	# two rows, the second began at the left edge under the first although
+	# it begins later. Joined, the two follow each other in one line, the
+	# unmarked change between them (user file 706_002, 2026-12-01).
+	unmarked_seams <- if (isTRUE(pause_only)) {
+		.unmarked_seam_rows(ann, anchor_char_set)
+	} else {
+		integer(0)
+	}
 	for (i in seq_len(nrow(ann))) {
 		tier <- ann$tierName[i]
 		previous <- last_of_tier[[tier]]
@@ -637,7 +648,9 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 		    !is.na(ann$content[previous])) {
 			gap <- ann$startsec[i] - ann$endsec[previous]
 			seam_i <- if (ann$is_main[i]) seam_tolerance else layer_seam
-			if (isTRUE(pause_only) &&
+			if (i %in% unmarked_seams && gap <= seam_i) {
+				join <- TRUE
+			} else if (isTRUE(pause_only) &&
 			    (!ann$is_main[i] ||
 			     !is_pause_only(ann$content[i]) ||
 			     !is_pause_only(ann$content[previous]))) {
@@ -3707,7 +3720,7 @@ compute_anchors <- function(ann, i, rendered_cache, pairs, text_body_width,
 # annotation ends - the boundary symbol is written once in the main but
 # serves both layer sides (close of one action, open of the next).
 
-compute_mm_symbol_matches <- function(ann, ref_main) {
+compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE) {
 	empty <- data.frame(layer_row = integer(0), char = character(0),
 	                    layer_occurrence = integer(0),
 	                    main_row = integer(0), main_occurrence = integer(0))
@@ -3721,43 +3734,23 @@ compute_mm_symbol_matches <- function(ann, ref_main) {
 	# Per-fragment times when the row was concatenated (score mode), plain
 	# whole-row interpolation otherwise. The table also flags the trailing
 	# symbol block per fragment, which drives the handover rule.
-	symbol_times <- function(row, char_vector) {
-		table_row <- if (!is.null(ann$symbol_times_table)) {
-			ann$symbol_times_table[[row]]
-		} else {
-			NULL
-		}
-		if (!is.null(table_row)) {
-			hits <- table_row[table_row$char %in% char_vector, , drop = FALSE]
-			if (nrow(hits) == 0) return(NULL)
-			return(data.frame(char = hits$char, occurrence = hits$occurrence,
-			                  time = hits$time, index = hits$index,
-			                  trailing = hits$trailing_candidate,
-			                  leading = hits$flush_candidate,
-			                  fragment_start = hits$fragment_start,
-			                  fragment_end = hits$fragment_end))
-		}
-		graphemes <- helper_text_graphemes_split(ann$content[row])
-		hits <- which(graphemes %in% char_vector)
-		if (length(hits) == 0) return(NULL)
-		occurrence <- stats::ave(seq_along(hits), graphemes[hits],
-		                         FUN = seq_along)
-		duration <- max(ann$endsec[row] - ann$startsec[row], 0)
-		times <- ann$startsec[row] +
-			duration * (hits - 1L) / max(length(graphemes) - 1L, 1L)
-		word_positions <- which(!(graphemes %in% char_vector) &
-		                        !stringr::str_detect(graphemes, "^\\s$"))
-		trailing_from <- if (length(word_positions) == 0) {
-			1L
-		} else {
-			max(word_positions) + 1L
-		}
-		data.frame(char = graphemes[hits], occurrence = occurrence,
-		           time = times, index = hits,
-		           trailing = hits >= trailing_from,
-		           leading = FALSE,
-		           fragment_start = ann$startsec[row],
-		           fragment_end = ann$endsec[row])
+	symbol_times <- function(row, char_vector) .symbol_times_of(ann, row, char_vector)
+
+	# A boundary of a layer tier that has no verbal mark of its own must not
+	# take the mark of the next boundary. Matched row by row, every action
+	# took the nearest free mark: one missing mark moved each later boundary
+	# of the tier one mark on (user file 706_002, 2026-12-01). So all marks
+	# of a tier are matched once together first; a mark that finds no
+	# partner there, and whose seam twin finds none either, stays out of
+	# the row-wise matching below.
+	# Only where one row is one annotation (gat): the joined rows of the
+	# mondada mode are matched as a whole already, and there the wider
+	# view moved a wrap for the worse (test file 211_008).
+	orphan_keys <- if (isTRUE(tier_wide)) {
+		.tier_orphan_marks(ann, main_rows_all, symbol_times,
+		                   skip_penalty, handover_tolerance)
+	} else {
+		character(0)
 	}
 
 	used_main <- character(0)
@@ -3772,6 +3765,11 @@ compute_mm_symbol_matches <- function(ann, ref_main) {
 		char_vector <- strsplit(chars, "")[[1]]
 		layer_symbols <- symbol_times(i, char_vector)
 		if (is.null(layer_symbols)) next
+		if (length(orphan_keys) > 0) {
+			layer_symbols <- layer_symbols[!(paste(i, layer_symbols$char,
+				layer_symbols$occurrence) %in% orphan_keys), , drop = FALSE]
+			if (nrow(layer_symbols) == 0) next
+		}
 
 		arrow_lead_row <- stringr::str_detect(
 			stringr::str_trim(ann$content[i]), "^[-=]*>+")
@@ -4221,6 +4219,145 @@ compute_mm_symbol_matches <- function(ann, ref_main) {
 	assignment
 }
 
+# Times of the marks of one row: per fragment when the row was joined from
+# several annotations, plain interpolation over the row otherwise. The
+# table also flags the leading and the trailing block of each fragment.
+.symbol_times_of <- function(ann, row, char_vector) {
+	table_row <- if (!is.null(ann$symbol_times_table)) {
+		ann$symbol_times_table[[row]]
+	} else {
+		NULL
+	}
+	if (!is.null(table_row)) {
+		hits <- table_row[table_row$char %in% char_vector, , drop = FALSE]
+		if (nrow(hits) == 0) return(NULL)
+		return(data.frame(char = hits$char, occurrence = hits$occurrence,
+		                  time = hits$time, index = hits$index,
+		                  trailing = hits$trailing_candidate,
+		                  leading = hits$flush_candidate,
+		                  fragment_start = hits$fragment_start,
+		                  fragment_end = hits$fragment_end))
+	}
+	graphemes <- helper_text_graphemes_split(ann$content[row])
+	hits <- which(graphemes %in% char_vector)
+	if (length(hits) == 0) return(NULL)
+	occurrence <- stats::ave(seq_along(hits), graphemes[hits],
+	                         FUN = seq_along)
+	duration <- max(ann$endsec[row] - ann$startsec[row], 0)
+	times <- ann$startsec[row] +
+		duration * (hits - 1L) / max(length(graphemes) - 1L, 1L)
+	word_positions <- which(!(graphemes %in% char_vector) &
+	                        !stringr::str_detect(graphemes, "^\\s$"))
+	trailing_from <- if (length(word_positions) == 0) {
+		1L
+	} else {
+		max(word_positions) + 1L
+	}
+	data.frame(char = graphemes[hits], occurrence = occurrence,
+	           time = times, index = hits,
+	           trailing = hits >= trailing_from,
+	           leading = FALSE,
+	           fragment_start = ann$startsec[row],
+	           fragment_end = ann$endsec[row])
+}
+
+# Layer rows that open at a seam without a verbal mark: the row closes the
+# action before it of the same tier at the same point in time, and neither
+# the closing nor the opening mark finds a verbal mark when the tier is
+# matched as a whole.
+.unmarked_seam_rows <- function(ann, anchor_char_set) {
+	timed <- .attach_symbol_time_tables(ann, NULL, anchor_char_set)
+	tolerance <- 0.02
+	keys <- .tier_orphan_marks(timed, which(timed$is_main),
+		function(row, char_vector) .symbol_times_of(timed, row, char_vector),
+		1.5, tolerance)
+	if (length(keys) == 0) return(integer(0))
+	rows <- integer(0)
+	layer_rows <- which(!timed$is_main & !is.na(timed$content))
+	for (tier in unique(timed$tierName[layer_rows])) {
+		rows_t <- layer_rows[timed$tierName[layer_rows] == tier]
+		rows_t <- rows_t[order(timed$startsec[rows_t])]
+		for (k in seq_along(rows_t)[-1L]) {
+			second <- rows_t[k]
+			first <- rows_t[k - 1L]
+			if (abs(timed$startsec[second] - timed$endsec[first]) > tolerance) next
+			table_a <- timed$symbol_times_table[[first]]
+			table_b <- timed$symbol_times_table[[second]]
+			if (is.null(table_a) || is.null(table_b)) next
+			closing <- table_a[table_a$trailing_candidate, , drop = FALSE]
+			opening <- table_b[table_b$flush_candidate, , drop = FALSE]
+			if (nrow(closing) == 0 || nrow(opening) == 0) next
+			closing <- closing[which.max(closing$index), , drop = FALSE]
+			opening <- opening[which.min(opening$index), , drop = FALSE]
+			if (closing$char != opening$char) next
+			if (paste(first, closing$char, closing$occurrence) %in% keys &&
+			    paste(second, opening$char, opening$occurrence) %in% keys) {
+				rows <- c(rows, second)
+			}
+		}
+	}
+	rows
+}
+
+# The marks of a layer tier that find no verbal mark when all rows of the
+# tier are matched together, as keys "row char occurrence". A mark whose
+# seam twin (the close of one action and the open of the next, one point
+# in time) finds a partner is none of them: the twins share that mark.
+.tier_orphan_marks <- function(ann, main_rows_all, symbol_times, penalty,
+                               tolerance) {
+	keys <- character(0)
+	mark_chars <- unique(unlist(strsplit(
+		ann$align_chars[!is.na(ann$align_chars)], "")))
+	# a picture mark is a point, not the edge of an action: no boundary to lose
+	layer_rows <- which(!ann$is_main & !is.na(ann$align_chars) &
+	                    nzchar(ann$align_chars) & !is.na(ann$align_mode) &
+	                    !(ann$align_mode %in% "point"))
+	for (tier in unique(ann$tierName[layer_rows])) {
+		rows_t <- layer_rows[ann$tierName[layer_rows] == tier]
+		if (length(rows_t) < 2L) next
+		rows_t <- rows_t[order(ann$startsec[rows_t])]
+		for (symbol_char in unique(unlist(strsplit(ann$align_chars[rows_t], "")))) {
+			layer_seq <- NULL
+			for (r in rows_t) {
+				found <- symbol_times(r, symbol_char)
+				if (is.null(found)) next
+				found <- found[order(found$index), , drop = FALSE]
+				found$row <- r
+				layer_seq <- rbind(layer_seq, found)
+			}
+			if (is.null(layer_seq) || nrow(layer_seq) < 2L) next
+			main_seq <- NULL
+			for (m in main_rows_all) {
+				found <- symbol_times(m, symbol_char)
+				if (is.null(found)) next
+				found$row <- m
+				main_seq <- rbind(main_seq, found)
+			}
+			if (is.null(main_seq)) next
+			main_seq <- main_seq[order(main_seq$row, main_seq$index), , drop = FALSE]
+			main_seq$time <- stats::ave(main_seq$time, main_seq$row, FUN = cummax)
+			main_seq <- main_seq[order(main_seq$time, main_seq$row,
+			                           main_seq$index), , drop = FALSE]
+			n <- nrow(layer_seq)
+			second_twin <- c(FALSE,
+				abs(diff(layer_seq$time)) <= tolerance & layer_seq$trailing[-n] &
+				(layer_seq$row[-1L] != layer_seq$row[-n] |
+				 diff(layer_seq$index) == 1L))
+			lost <- is.na(.join_seam_twins(
+				monotone_match(layer_seq$time, main_seq$time, penalty),
+				layer_seq, main_seq, ann, mark_chars, tolerance, penalty,
+				second_twin = second_twin))
+			first_twin <- c(second_twin[-1L], FALSE)
+			twin_found <- (second_twin & !c(TRUE, lost[-n])) |
+				(first_twin & !c(lost[-1L], TRUE))
+			orphan <- lost & !twin_found
+			keys <- c(keys, paste(layer_seq$row, symbol_char,
+			                      layer_seq$occurrence)[orphan])
+		}
+	}
+	keys
+}
+
 # Seam twins: in a row joined from several annotations the close of one
 # action and the open of the next stand side by side and mean ONE point in
 # time. Transcribers mark that point in the verbal line once or twice. With
@@ -4232,12 +4369,16 @@ compute_mm_symbol_matches <- function(ann, ref_main) {
 # them - is joined on the mark nearer in time, and the marks after it are
 # matched again. Pairs on two marks side by side stay as they are.
 .join_seam_twins <- function(assignment, seg_layer, seg_main, ann,
-                             mark_chars, tolerance, penalty) {
+                             mark_chars, tolerance, penalty,
+                             second_twin = NULL) {
 	n <- nrow(seg_layer)
 	if (n < 2L) return(assignment)
 	k <- 2L
 	while (k <= n) {
-		twins <- isTRUE(seg_layer$trailing[k - 1L]) &&
+		# second_twin: the caller knows the pairs (rows of one tier, where a
+		# seam lies between two rows and no index says so)
+		twins <- if (!is.null(second_twin)) isTRUE(second_twin[k]) else
+			isTRUE(seg_layer$trailing[k - 1L]) &&
 			seg_layer$index[k] == seg_layer$index[k - 1L] + 1L &&
 			abs(seg_layer$time[k] - seg_layer$time[k - 1L]) <= tolerance
 		split <- twins && !is.na(assignment[k - 1L]) && !is.na(assignment[k]) &&
@@ -7312,7 +7453,8 @@ helper_layout_symbol_matches <- function(t,
 	                       alignModes = alignModes)
 	.layout_warn_no_main(frame$ann$is_main)
 	ref_main <- resolve_reference_main(frame$ann)
-	matches <- compute_mm_symbol_matches(frame$ann, ref_main)
+	matches <- compute_mm_symbol_matches(frame$ann, ref_main,
+		tier_wide = !identical(layout_mode, "mondada"))
 	ann_out <- attr(matches, "ann_updated")
 	if (is.null(ann_out)) ann_out <- frame$ann
 	list(ann = ann_out, matches = matches)
