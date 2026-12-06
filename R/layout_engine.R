@@ -467,6 +467,14 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 			# ("ABro|" -> "ABro" / "|bien ..."). Breaking before the whole
 			# word would tear the verbal line apart (user mock-up
 			# 2026-08-14).
+			# A mark INSIDE a word belongs to the word: the whole word
+			# travels ("r:o+TAS:?" was split into "r:o" / "+TAS:?", user
+			# rule 2026-12-06).
+			word_start <- .break_before_word(graphemes, index, anchor_chars,
+				hit$col[1] - (.symbol_index_in_text(graphemes, my_matches$char[k],
+				                                    my_matches$main_occurrence[k]) - index),
+				nchar(ann$prefix_cont[main_row]), text_body_width)
+			if (!is.na(word_start)) index <- word_start
 			breaks <- c(breaks, index)
 		}
 		if (length(breaks) == 0) next
@@ -487,6 +495,29 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 		ann$text[main_row] <- paste(graphemes, collapse = "")
 	}
 	ann
+}
+
+# Where an early break goes when the mark cluster at `index` sits inside a
+# word: in front of the word. NA when the cluster is not inside a word, the
+# word already begins its printed line (`column` = printed column of
+# `index`), or the word is wider than a line - only then a word is split.
+.break_before_word <- function(graphemes, index, anchor_chars, column, pad, width) {
+	count <- length(graphemes)
+	first <- index
+	while (first > 1L && graphemes[first - 1L] %in% anchor_chars) first <- first - 1L
+	last <- index
+	while (last < count && graphemes[last + 1L] %in% anchor_chars) last <- last + 1L
+	if (first <= 1L || last >= count) return(NA_integer_)
+	if (!.grapheme_in_word(graphemes, first - 1L) || !.grapheme_in_word(graphemes, last + 1L)) return(NA_integer_)
+	boundary <- function(g) stringr::str_detect(g, "^\\s$") || identical(g, HARD_BREAK_CHAR)
+	start <- first
+	while (start > 1L && !boundary(graphemes[start - 1L])) start <- start - 1L
+	end <- last
+	while (end < count && !boundary(graphemes[end + 1L])) end <- end + 1L
+	if (start <= 1L) return(NA_integer_)
+	if (end - start + 1L > width - pad) return(NA_integer_)
+	if (is.na(column) || column - (index - start) <= pad + 1L) return(NA_integer_)
+	start
 }
 
 # Length of the description a symbol OPENS. A symbol counts as opening
