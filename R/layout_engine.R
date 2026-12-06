@@ -26,7 +26,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
                              verbal_align = TRUE, layout_mode = "gat",
                              symbol_merge = FALSE, time_tolerance = 0.5,
                              time_tolerance_point = 0.2,
-                             min_description = 10L, lone_symbol_fill = 2L) {
+                             min_description = 10L, lone_symbol_fill = 2L,
+                             symbol_order = NULL) {
 	if (!identical(arrow_mode, "space")) arrow_mode <- "stem"
 
 	mm_anchor_chars <- unique(unlist(
@@ -99,6 +100,11 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	}
 
 	ann <- apply_bracket_interna_padding(ann, pairs)
+	if (!is.null(symbol_order) && length(mm_anchor_chars) > 0) {
+		ann <- apply_cluster_symbol_order(ann, mm_matches, merge_map,
+		                                  mm_anchor_chars, symbol_order,
+		                                  point_chars, no_fold)
+	}
 	# Two passes over the MAIN rows: the first one only measures where the
 	# symbols end up, the second one renders for real. Only with the
 	# measured line/column of every symbol can we decide (a) where the
@@ -128,9 +134,11 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		                                      ref_main, mm_matches, merge_map,
 		                                      main_fragment_starts, arrow_mode,
 		                                      all_anchor_chars)
-		ann <- apply_cluster_close_open_reorder(ann, mm_matches, preliminary,
-		                                        all_anchor_chars, time_tolerance,
-		                                        point_chars, time_tolerance_point)
+		if (is.null(symbol_order)) {
+			ann <- apply_cluster_close_open_reorder(ann, mm_matches, preliminary,
+			                                        all_anchor_chars, time_tolerance,
+			                                        point_chars, time_tolerance_point)
+		}
 		ann <- .apply_unfold_breaks(ann, no_fold, merge_map, mm_matches,
 		                            all_anchor_chars)
 		ann$hanging_marks <- .main_hanging_marks(ann, setdiff(all_anchor_chars, "["))
@@ -477,7 +485,8 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 			# 2026-08-17).
 			while (index > 1L && graphemes[index - 1L] %in% anchor_chars) {
 				if (.main_symbol_closes(ann, mm_matches, merge_map,
-				                        main_row, graphemes, index - 1L)) break
+				                        main_row, graphemes, index - 1L,
+				                        anchor_chars)) break
 				index <- index - 1L
 			}
 			if (index <= 1L) next
@@ -604,7 +613,8 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 				if (at %in% opening_half) { position <- at; break }
 				if (at %in% closing_half) next
 				if (is.null(mm_matches) ||
-				    !.main_symbol_closes(ann, mm_matches, merge_map, r, graphemes, at)) {
+				    !.main_symbol_closes(ann, mm_matches, merge_map, r, graphemes, at,
+				                         anchor_chars)) {
 					position <- at
 					break
 				}
@@ -622,8 +632,15 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 # none of the mapped matches opens a description. A still-folded mark
 # carries an opening half too and therefore never counts as closing.
 
+# The layer mark is looked up in the layer text as it is folded now (the
+# matches count the marks of the unfolded text; without the mapping a mark
+# behind a folded seam was looked up one place too far and came out as
+# closing). Marks that stand beside it are passed over: in "+&walks+&"
+# the first two open and the last two close, although a mark follows the
+# "+" each time; of two equal marks side by side the first closes.
+
 .main_symbol_closes <- function(ann, mm_matches, merge_map, main_row,
-                                graphemes, at) {
+                                graphemes, at, anchor_chars = character(0)) {
 	g <- graphemes[at]
 	rendered_occurrence <- sum(graphemes[seq_len(at)] == g)
 	candidates <- mm_matches[mm_matches$main_row == main_row &
@@ -633,13 +650,27 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 		mapped <- remap_symbol_occurrence(merge_map, main_row, g,
 		                                  candidates$main_occurrence[k])
 		if (is.na(mapped) || mapped != rendered_occurrence) next
-		if (.description_after_symbol(ann, candidates$layer_row[k], g,
-		                              candidates$layer_occurrence[k]) > 0L) {
+		if (.layer_symbol_opens(ann, merge_map, candidates$layer_row[k], g,
+		                        candidates$layer_occurrence[k], anchor_chars)) {
 			return(FALSE)
 		}
 		found <- TRUE
 	}
 	found
+}
+
+.layer_symbol_opens <- function(ann, merge_map, layer_row, char, occurrence,
+                                anchor_chars = character(0)) {
+	layer <- helper_text_graphemes_split(ann$text[layer_row])
+	index <- .symbol_index_in_text(layer, char,
+		remap_symbol_occurrence(merge_map, layer_row, char, occurrence))
+	if (is.na(index)) return(FALSE)
+	while (index < length(layer) &&
+	       layer[index + 1L] %in% c(anchor_chars, char)) {
+		index <- index + 1L
+		if (layer[index] == char) return(FALSE)
+	}
+	index < length(layer) && !stringr::str_detect(layer[index + 1L], "^\\s$")
 }
 
 .symbol_index_in_text <- function(graphemes, char, occurrence) {
@@ -6273,6 +6304,77 @@ apply_cluster_close_open_reorder <- function(ann, mm_matches, preliminary,
 	ann
 }
 
+# ===== CLUSTER ORDER (user decision 2026-12-06) =====
+# Marks that stand side by side without text between them are printed in
+# one order, whatever order they were typed in: closing marks first (every
+# description ends before the next one starts), then the others in the
+# order the caller names, a still mark last. Unlike the close/open reorder
+# above this holds for every cluster - also for marks without a partner
+# and for marks of different times, where the typed order says nothing
+# about time either. The annotation file keeps its order. An overlap
+# bracket is no mark of a layer and ends a cluster. Equal marks cannot
+# change places: the n-th one in the text is the n-th one of its matches.
+# The halves of an unfolded pair have their role by definition (the first
+# closes, the second opens), as in .apply_unfold_breaks(): the role read
+# from the layer row is wrong while the seam mark of that row is folded.
+
+apply_cluster_symbol_order <- function(ann, mm_matches, merge_map,
+                                       mm_anchor_chars, symbol_order,
+                                       point_chars = character(0),
+                                       no_fold = NULL) {
+	if (is.null(ann$text)) return(ann)
+	for (main_row in which(ann$is_main %in% TRUE)) {
+		graphemes <- helper_text_graphemes_split(ann$text[main_row])
+		is_mark <- graphemes %in% mm_anchor_chars
+		if (sum(is_mark) < 2L) next
+		unfolded <- if (is.null(no_fold)) NULL else no_fold[no_fold$row == main_row, , drop = FALSE]
+		half_index <- function(occurrences) {
+			if (is.null(unfolded) || nrow(unfolded) == 0) return(integer(0))
+			vapply(seq_len(nrow(unfolded)), function(j) {
+				as.integer(.symbol_index_in_text(graphemes, unfolded$char[j],
+					remap_symbol_occurrence(merge_map, main_row, unfolded$char[j], occurrences[j])))
+			}, integer(1))
+		}
+		closing_half <- half_index(unfolded$first)
+		opening_half <- half_index(unfolded$occurrence)
+		# a latch is transparent inside a cluster
+		cluster <- cumsum(!is_mark & graphemes != "=")
+		reordered <- graphemes
+		for (id in unique(cluster[is_mark])) {
+			at <- which(is_mark & cluster == id)
+			if (length(at) < 2L) next
+			group <- vapply(at, function(index) {
+				if (graphemes[index] %in% point_chars) return(3L)
+				if (index %in% closing_half) return(1L)
+				if (index %in% opening_half) return(2L)
+				if (.main_symbol_closes(ann, mm_matches, merge_map, main_row,
+				                        graphemes, index, mm_anchor_chars)) 1L else 2L
+			}, integer(1))
+			rank <- match(graphemes[at], symbol_order,
+			              nomatch = length(symbol_order) + 1L)
+			reordered[at] <- graphemes[at][order(group, rank, at)]
+		}
+		if (!identical(reordered, graphemes)) {
+			ann$text[main_row] <- paste(reordered, collapse = "")
+		}
+	}
+	ann
+}
+
+# The order of marks that stand side by side, as single characters. NULL
+# when the caller names none: the marks then keep the order of the file.
+.layout_symbol_order <- function(symbolOrder) {
+	if (is.null(symbolOrder)) return(NULL)
+	if (!is.character(symbolOrder)) {
+		stop("Parameter 'symbolOrder' needs to be a vector of character strings.")
+	}
+	chars <- unlist(lapply(symbolOrder[!is.na(symbolOrder)],
+	                       helper_text_graphemes_split))
+	chars <- unique(chars[!stringr::str_detect(chars, "^\\s*$")])
+	if (length(chars) == 0) return(NULL)
+	chars
+}
+
 # ===== MULTIMODAL SPAN STRETCH (main widening) =====
 # When the layer stretch between two consecutive symbols is LONGER than the
 # corresponding span in the main text, the MAIN is widened: spaces are
@@ -6680,7 +6782,7 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 		while (insert_at > a$index[1] &&
 		       graphemes[insert_at] %in% all_anchor_chars &&
 		       !.main_symbol_closes(ann, mm_matches, merge_map, main_row,
-		                            graphemes, insert_at)) {
+		                            graphemes, insert_at, all_anchor_chars)) {
 			insert_at <- insert_at - 1L
 		}
 		insert_char <- " "
@@ -6732,7 +6834,7 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 	insert_at <- index - 1L
 	while (insert_at > 0L && graphemes[insert_at] %in% all_anchor_chars &&
 	       !.main_symbol_closes(ann, mm_matches, merge_map, main_row,
-	                            graphemes, insert_at)) {
+	                            graphemes, insert_at, all_anchor_chars)) {
 		insert_at <- insert_at - 1L
 	}
 	is_word_char <- function(g) stringr::str_detect(g, "^[\\p{L}\\p{N}\\ue000]$")
@@ -8208,6 +8310,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 #' @param insertArrowEndsec Numeric; end time (seconds) of the annotation to mark.
 #' @param insertArrowTierName Character string; tier name of the annotation to mark.
 #' @param style Transcript profile: the name of a profile, the path of a profile file or a profile read with \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.
+#' @param symbolOrder Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them. They are printed with the closing ones first, then the others in this order and the characters of point tiers last; characters not named keep the order they were typed in. The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.
 #'
 #' @return List with the rendered \code{lines}, the line \code{plan}, the
 #' engine \code{result} frame (one row per annotation; its column
@@ -8232,7 +8335,8 @@ helper_layout_render <- function(t,
                                  insertArrowStartsec   = NA_real_,
                                  insertArrowEndsec     = NA_real_,
                                  insertArrowTierName   = NA_character_,
-                                 style                 = NULL) {
+                                 style                 = NULL,
+                                 symbolOrder           = NULL) {
 	.layout_render(t, .style_layout(style),
 		filterTierNames       = filterTierNames,
 		filterSectionStartsec = filterSectionStartsec,
@@ -8243,7 +8347,8 @@ helper_layout_render <- function(t,
 		alignModes            = alignModes,
 		insertArrowStartsec   = insertArrowStartsec,
 		insertArrowEndsec     = insertArrowEndsec,
-		insertArrowTierName   = insertArrowTierName)
+		insertArrowTierName   = insertArrowTierName,
+		symbolOrder           = symbolOrder)
 }
 
 # The mark for the start of the numbering (option
@@ -8309,8 +8414,10 @@ helper_layout_render <- function(t,
                            alignModes            = NULL,
                            insertArrowStartsec   = NA_real_,
                            insertArrowEndsec     = NA_real_,
-                           insertArrowTierName   = NA_character_) {
+                           insertArrowTierName   = NA_character_,
+                           symbolOrder           = NULL) {
 	profile <- .layout_style(l)
+	symbol_order <- .layout_symbol_order(symbolOrder)
 	advanced <- profile$advanced
 	layout_mode <- .layout_mode_of(l)
 	label_mode <- getOption("act.layout.label.mode", "mondada")
@@ -8347,7 +8454,8 @@ helper_layout_render <- function(t,
 		                           symbol_merge = isTRUE(l[["symbol.merge"]]),
 		                           time_tolerance = advanced$tolerance.gesture,
 		                           time_tolerance_point = advanced$tolerance.point,
-		                           min_description = advanced$min.description)
+		                           min_description = advanced$min.description,
+		                           symbol_order = symbol_order)
 		plan <- interleave_layer_lines(result, advanced$max.span.blocks,
 		                               text_width = prep$engine_width,
 		                               embed_overlaps = identical(layout_mode, "mondada"),
@@ -8397,12 +8505,14 @@ helper_layout_render <- function(t,
 #' \code{source_occurrence}). \code{target_col} counts from the text body
 #' of the source row - line number and speaker sigle are already
 #' subtracted; their width is reported in \code{prefix_width}.
-#' \code{status} explains an \code{NA} \code{target_col}:
-#' \code{"placed"}, \code{"flush_leading"} (leading symbol flush with its
-#' segment start, no counterpart needed), \code{"no_match"} (no
+#' \code{status} tells how a symbol was placed: \code{"placed"} (its
+#' counterpart is typed in the verbal line), \code{"flush_leading"}
+#' (leading symbol without a typed counterpart), \code{"no_match"} (no
 #' time-matched main symbol), \code{"target_dropped"} (matched symbol not
 #' present in the rendered line), \code{"beyond_width"} (target outside
-#' the wrap width). \code{pair_id} joins the two brackets of one overlap
+#' the wrap width). Only \code{"placed"} stands for a typed pair; a
+#' \code{"flush_leading"} or \code{"no_match"} symbol that leads its
+#' annotation may still carry a \code{target_col}, the place of its time. \code{pair_id} joins the two brackets of one overlap
 #' pair; \code{source_occurrence} is the bracket occurrence in the source
 #' row.
 #'
@@ -8415,7 +8525,8 @@ helper_layout_anchors <- function(t,
                                   mainTierNames         = NULL,
                                   alignChars            = NULL,
                                   alignModes            = NULL,
-                                  style                 = NULL) {
+                                  style                 = NULL,
+                                  symbolOrder           = NULL) {
 	rendered <- helper_layout_render(t,
 		filterTierNames       = filterTierNames,
 		filterSectionStartsec = filterSectionStartsec,
@@ -8424,7 +8535,8 @@ helper_layout_anchors <- function(t,
 		mainTierNames         = mainTierNames,
 		alignChars            = alignChars,
 		alignModes            = alignModes,
-		style                 = style)
+		style                 = style,
+		symbolOrder           = symbolOrder)
 	if (!is.null(rendered$result)) {
 		.layout_warn_no_main(rendered$result$is_main)
 	}

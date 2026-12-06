@@ -16,7 +16,8 @@ helper_layout_render(
   insertArrowStartsec = NA_real_,
   insertArrowEndsec = NA_real_,
   insertArrowTierName = NA_character_,
-  style = NULL
+  style = NULL,
+  symbolOrder = NULL
 )
 }
 \arguments{
@@ -43,6 +44,8 @@ helper_layout_render(
 \item{insertArrowTierName}{Character string; tier name of the annotation to mark.}
 
 \item{style}{Transcript profile: the name of a profile, the path of a profile file or a profile read with \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.}
+
+\item{symbolOrder}{Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them. They are printed with the closing ones first, then the others in this order and the characters of point tiers last; characters not named keep the order they were typed in. The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.}
 }
 \value{
 List with the rendered \code{lines}, the line \code{plan}, the

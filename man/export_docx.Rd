@@ -25,7 +25,8 @@ export_docx(
   alignChars = NULL,
   alignModes = NULL,
   style = NULL,
-  headerTable = NULL
+  headerTable = NULL,
+  symbolOrder = NULL
 )
 }
 \arguments{
@@ -70,6 +71,8 @@ export_docx(
 \item{style}{Transcript profile: the name of a profile, the path of a profile file or a profile read with \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.}
 
 \item{headerTable}{Data frame or \code{NULL}; a small table put right after the preface (e.g. a status table to tick). The column names are the head row, every row of the data frame a table row, all cells as text. The cells take the Word style of the preface, the columns fit their text. \code{NULL} adds no table.}
+
+\item{symbolOrder}{Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them (closing ones first, then the others in this order, characters of point tiers last). The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.}
 }
 \value{
 Officer doc; transcript as object from library officer.

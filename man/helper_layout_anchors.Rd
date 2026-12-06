@@ -13,7 +13,8 @@ helper_layout_anchors(
   mainTierNames = NULL,
   alignChars = NULL,
   alignModes = NULL,
-  style = NULL
+  style = NULL,
+  symbolOrder = NULL
 )
 }
 \arguments{
@@ -34,6 +35,8 @@ helper_layout_anchors(
 \item{alignModes}{Named vector of character strings; alignment mode per layer tier (\code{"bracket"} for spans with open and close, \code{"point"} for single spots). \code{NULL} derives the mode from the tier styles of the profile; without any source the mode defaults to \code{"bracket"}.}
 
 \item{style}{Transcript profile: the name of a profile, the path of a profile file or a profile read with \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.}
+
+\item{symbolOrder}{Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them. They are printed with the closing ones first, then the others in this order and the characters of point tiers last; characters not named keep the order they were typed in. The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.}
 }
 \value{
 Data.frame with one row per anchored symbol (columns include
@@ -43,12 +46,14 @@ Data.frame with one row per anchored symbol (columns include
 \code{source_occurrence}). \code{target_col} counts from the text body
 of the source row - line number and speaker sigle are already
 subtracted; their width is reported in \code{prefix_width}.
-\code{status} explains an \code{NA} \code{target_col}:
-\code{"placed"}, \code{"flush_leading"} (leading symbol flush with its
-segment start, no counterpart needed), \code{"no_match"} (no
+\code{status} tells how a symbol was placed: \code{"placed"} (its
+counterpart is typed in the verbal line), \code{"flush_leading"}
+(leading symbol without a typed counterpart), \code{"no_match"} (no
 time-matched main symbol), \code{"target_dropped"} (matched symbol not
 present in the rendered line), \code{"beyond_width"} (target outside
-the wrap width). \code{pair_id} joins the two brackets of one overlap
+the wrap width). Only \code{"placed"} stands for a typed pair; a
+\code{"flush_leading"} or \code{"no_match"} symbol that leads its
+annotation may still carry a \code{target_col}, the place of its time. \code{pair_id} joins the two brackets of one overlap
 pair; \code{source_occurrence} is the bracket occurrence in the source
 row.
 }
