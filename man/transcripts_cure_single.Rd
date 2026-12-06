@@ -30,7 +30,7 @@ transcripts_cure_single(
 
 \item{tiersMissing}{Logical; If \code{TRUE} tiers missing in \code{@tiers} slot of the transcript object will be added.}
 
-\item{warning}{Logical; If \code{TRUE} a warning notice will be shown upon correction.}
+\item{warning}{Logical; If \code{TRUE} a warning notice will be shown upon correction. The notice lists every deleted annotation with its start, tier and content; the warning has the class \code{act_transcript_cured} and carries the fields \code{deleted} (a data frame of the deleted annotations) and \code{lines} (the lines of the notice).}
 }
 \value{
 Transcript object;

@@ -16,7 +16,7 @@
 #' @param transcriptLengthZero Logical; If \code{TRUE} a transcript with \code{@length.sec <= 0} will be corrected to the largest annotation endsec.
 #' @param annotationsZeroDuration Logical; If \code{TRUE} zero-duration annotations in IntervalTiers will be merged/extended/deleted.
 #' @param tiersMissing Logical; If \code{TRUE} tiers missing in \code{@tiers} slot of the transcript object will be added.
-#' @param warning Logical; If \code{TRUE} a warning notice will be shown upon correction.
+#' @param warning Logical; If \code{TRUE} a warning notice will be shown upon correction. The notice lists every deleted annotation with its start, tier and content; the warning has the class \code{act_transcript_cured} and carries the fields \code{deleted} (a data frame of the deleted annotations) and \code{lines} (the lines of the notice).
 #'
 #' @return Transcript object;
 #'
@@ -43,12 +43,27 @@ transcripts_cure_single <- function (t,
 		t@annotations <- .emptyAnnotations
 	}
 
+	# every annotation the cure deletes, for the notice: which kind, start, tier
+	# and content - a count alone does not say what was lost (F12-29)
+	deleted <- data.frame(kind = character(0), startsec = numeric(0), endsec = numeric(0),
+						  tierName = character(0), content = character(0), stringsAsFactors = FALSE)
+	note_deleted <- function(ids, kind) {
+		if (length(ids) == 0L) return(invisible(NULL))
+		a <- t@annotations[ids, , drop = FALSE]
+		deleted <<- rbind(deleted, data.frame(kind = kind, startsec = as.numeric(a$startsec),
+											  endsec = as.numeric(a$endsec),
+											  tierName = as.character(a$tierName),
+											  content = as.character(a$content), stringsAsFactors = FALSE))
+		invisible(NULL)
+	}
+
 	#--- annotationsTimesReversed
 	annotationsTimesReversed.deleted.count <- 0
 	if (annotationsTimesReversed) {
 		if (nrow( t@annotations)>0) {
 			ids <- which ( t@annotations$endsec<t@annotations$startsec )
 			if (length(ids)>0) {
+				note_deleted(ids, "reversed times")
 				t@annotations <- t@annotations[-ids,]
 				annotationsTimesReversed.deleted.count <- length(ids)
 			}
@@ -82,6 +97,7 @@ transcripts_cure_single <- function (t,
 		if (nrow( t@annotations)>0) {
 			ids <- which ( t@annotations$endsec<0 & t@annotations$startsec<0 )
 			if (length(ids)>0) {
+				note_deleted(ids, "below 0 sec")
 				t@annotations <- t@annotations[-ids,]
 				annotationsTimesBelowZero.deleted.count <- length(ids)
 			}
@@ -198,6 +214,7 @@ transcripts_cure_single <- function (t,
 				}
 
 				if (any(!keep2)) {
+					note_deleted(which(!keep2), "zero duration")
 					t@annotations <- t@annotations[keep2, ]
 				}
 			}
@@ -288,8 +305,24 @@ transcripts_cure_single <- function (t,
 				bullets <- c(bullets, "*" = "{annotationsZeroDuration.deleted.count} zero-duration annotation(s) deleted (no room to extend)")
 			if (tiersMissing.added.count > 0)
 				bullets <- c(bullets, "*" = "{tiersMissing.added.count} missing tier(s) added")
-			cli::cli_warn(c("Transcript {.val {t@name}} cured:", bullets))
+			# one line per deleted annotation; the text of the data is only ever
+			# a value here, never part of the format string
+			deleted.lines <- .cure_deleted_lines(deleted)
+			for (i in seq_along(deleted.lines))
+				bullets <- c(bullets, " " = paste0("{deleted.lines[", i, "]}"))
+			cli::cli_warn(c("Transcript {.val {t@name}} cured:", bullets),
+						  class = "act_transcript_cured", deleted = deleted, lines = deleted.lines)
 		}
 	}
 	return(t)
+}
+
+# "deleted (zero duration): 12.345 s, tier A: "content"" - one line per row of
+# the table of deleted annotations
+.cure_deleted_lines <- function(deleted) {
+	if (is.null(deleted) || nrow(deleted) == 0L) return(character(0))
+	content <- gsub("[\r\n\t]+", " ", deleted$content)
+	content[is.na(content)] <- ""
+	sprintf("deleted (%s): %s s, tier %s: \"%s\"", deleted$kind,
+			formatC(deleted$startsec, format = "f", digits = 3), deleted$tierName, content)
 }
