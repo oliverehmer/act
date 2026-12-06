@@ -75,12 +75,14 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 
 	all_anchor_chars <- unique(c("[", mm_anchor_chars))
 	ann_base <- ann
+	mm_matches_base <- mm_matches
 	no_fold <- NULL
 	unfold_rounds <- 0L
 	merge_map <- NULL
 	merge_events <- NULL
 	repeat {
 	ann <- ann_base
+	mm_matches <- .unfold_roles(mm_matches_base, no_fold, ann_base)
 	merge_map <- NULL
 	merge_events <- NULL
 	if (isTRUE(symbol_merge) && length(mm_anchor_chars) > 0) {
@@ -128,7 +130,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		ann <- apply_cluster_close_open_reorder(ann, mm_matches, preliminary,
 		                                        all_anchor_chars, time_tolerance,
 		                                        point_chars, time_tolerance_point)
-		ann <- .apply_unfold_breaks(ann, no_fold, merge_map)
+		ann <- .apply_unfold_breaks(ann, no_fold, merge_map, mm_matches,
+		                            all_anchor_chars)
 		ann$hanging_marks <- .main_hanging_marks(ann, setdiff(all_anchor_chars, "["))
 		ann <- apply_mm_span_stretch(ann, mm_matches, all_anchor_chars, merge_map,
 		                             preliminary, text_body_width)
@@ -482,7 +485,8 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 # the next line (user mock-up 207_024, 2026-08-17). Without this break the
 # whole cluster is one unbreakable token and wraps down as a block.
 
-.apply_unfold_breaks <- function(ann, no_fold, merge_map) {
+.apply_unfold_breaks <- function(ann, no_fold, merge_map, mm_matches = NULL,
+                                 anchor_chars = character(0)) {
 	if (is.null(no_fold) || nrow(no_fold) == 0) return(ann)
 	for (k in seq_len(nrow(no_fold))) {
 		r <- no_fold$row[k]
@@ -497,8 +501,44 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 		graphemes <- helper_text_graphemes_split(ann$text[r])
 		index <- .symbol_index_in_text(graphemes, g, occurrence)
 		if (is.na(index) || index <= 1L) next
-		if (graphemes[index - 1L] == HARD_BREAK_CHAR) next
-		graphemes <- append(graphemes, HARD_BREAK_CHAR, after = index - 1L)
+		# ONE break for the whole cluster (user file 203_002, 2026-12-06:
+		# two marks in front of "(1.2)" came out as a line with the first
+		# mark alone and a line with the second - two unfolded marks, one
+		# break each). It stands in front of the first
+		# mark of the cluster that does not close: the closing marks end
+		# the upper line, everything that opens starts the lower one.
+		cluster <- c(anchor_chars, "=")
+		first <- index
+		while (first > 1L && graphemes[first - 1L] %in% cluster) first <- first - 1L
+		last <- index
+		while (last < length(graphemes) && graphemes[last + 1L] %in% cluster) last <- last + 1L
+		before <- if (first > 1L) graphemes[first - 1L] else ""
+		if (identical(before, HARD_BREAK_CHAR) ||
+		    any(graphemes[first:last] == HARD_BREAK_CHAR)) next
+		# The halves of an unfolded pair have their role by definition (the
+		# first closes, the second opens); the role read from the layer row
+		# is wrong while the seam mark of that row is itself folded.
+		mine <- no_fold[no_fold$row == r, , drop = FALSE]
+		half_index <- function(occurrences) vapply(seq_len(nrow(mine)), function(j) {
+			as.integer(.symbol_index_in_text(graphemes, mine$char[j],
+				remap_symbol_occurrence(merge_map, r, mine$char[j], occurrences[j])))
+		}, integer(1))
+		closing_half <- half_index(mine$first)
+		opening_half <- half_index(mine$occurrence)
+		position <- index
+		if (first < index) {
+			for (at in first:index) {
+				if (at %in% opening_half) { position <- at; break }
+				if (at %in% closing_half) next
+				if (is.null(mm_matches) ||
+				    !.main_symbol_closes(ann, mm_matches, merge_map, r, graphemes, at)) {
+					position <- at
+					break
+				}
+			}
+		}
+		if (position <= 1L) next
+		graphemes <- append(graphemes, HARD_BREAK_CHAR, after = position - 1L)
 		ann$text[r] <- paste(graphemes, collapse = "")
 	}
 	ann
@@ -5128,7 +5168,8 @@ apply_symbol_merge <- function(ann, anchor_char_set, mm_matches = NULL,
 .folds_across_break <- function(ann, merge_events, mm_matches, merge_map,
                                 preliminary, anchor_char_set = character(0)) {
 	empty <- data.frame(row = integer(0), char = character(0),
-	                    occurrence = integer(0), stringsAsFactors = FALSE)
+	                    occurrence = integer(0), first = integer(0),
+	                    stringsAsFactors = FALSE)
 	if (is.null(merge_events) || is.null(mm_matches) ||
 	    nrow(mm_matches) == 0) return(empty)
 	merged_events <- merge_events[merge_events$merged, , drop = FALSE]
@@ -5166,6 +5207,7 @@ apply_symbol_merge <- function(ann, anchor_char_set, mm_matches = NULL,
 				out[[length(out) + 1]] <- data.frame(
 					row = r, char = g,
 					occurrence = ev$occurrence_second,
+					first = ev$occurrence_first,
 					stringsAsFactors = FALSE)
 			}
 			next
@@ -5206,11 +5248,21 @@ apply_symbol_merge <- function(ann, anchor_char_set, mm_matches = NULL,
 			} else {
 				" "
 			}
-			word_left <- stringr::str_detect(left_grapheme,
-			                                 "^[\\p{L}\\p{N}\\ue000]$")
-			word_right <- stringr::str_detect(right_grapheme,
-			                                  "^[\\p{L}\\p{N}\\ue000]$")
+			word_left <- left_index > 1L &&
+				.grapheme_in_word(graphemes_r, left_index - 1L)
+			word_right <- right_index < length(graphemes_r) &&
+				.grapheme_in_word(graphemes_r, right_index + 1L)
 			if (word_left && word_right) next
+			# A seam does not force a line break (user decision 2026-12-06):
+			# the fold is undone only where the line breaks anyway - the
+			# cluster is the first or the last thing on its printed line.
+			# Undone in the middle of a line, every seam of a long turn
+			# became a hard break and the lines began and ended with marks
+			# (203_002: four rounds, thirteen breaks, a line of one mark).
+			if (!.cluster_at_line_edge(cache$lines[hit$line[1]],
+			                           hit$col[1] - (merged_index - left_index),
+			                           hit$col[1] + (right_index - merged_index),
+			                           nchar(ann$prefix_cont[r]))) next
 		}
 		# The closing half may sit on EITHER of the two folded
 		# occurrences - the matcher assigns them by time, not by order.
@@ -5238,6 +5290,7 @@ apply_symbol_merge <- function(ann, anchor_char_set, mm_matches = NULL,
 				out[[length(out) + 1]] <- data.frame(
 					row = r, char = g,
 					occurrence = ev$occurrence_second,
+					first = ev$occurrence_first,
 					stringsAsFactors = FALSE)
 				break
 			}
@@ -5245,6 +5298,62 @@ apply_symbol_merge <- function(ann, anchor_char_set, mm_matches = NULL,
 	}
 	if (length(out) == 0) return(empty)
 	do.call(rbind, out)
+}
+
+# An unfolded pair stands as two marks of one tier: the first closes the
+# earlier action, the second opens the next. The matcher puts each layer
+# symbol on the typed mark nearest in time and may put both on ONE of the
+# two; then the other mark stands alone, and the hard break between the
+# halves leaves the closing description on the wrong line (203_002, the
+# square of stuf1, 2026-12-06). Only the matches of this layout run change;
+# compute_mm_symbol_matches() and helper_layout_symbol_matches() keep theirs.
+.unfold_roles <- function(mm_matches, no_fold, ann) {
+	if (is.null(no_fold) || nrow(no_fold) == 0 || is.null(mm_matches) ||
+	    nrow(mm_matches) == 0) return(mm_matches)
+	# the frame of a round has no rendered text yet: the role is read from
+	# the content
+	if (is.null(ann$text)) ann$text <- ann$content
+	for (k in seq_len(nrow(no_fold))) {
+		if (!isTRUE(ann$is_main[no_fold$row[k]])) next
+		pair <- c(no_fold$first[k], no_fold$occurrence[k])
+		if (anyNA(pair)) next
+		hits <- which(mm_matches$main_row == no_fold$row[k] &
+		              mm_matches$char == no_fold$char[k] &
+		              mm_matches$main_occurrence %in% pair)
+		for (m in hits) {
+			opens <- .description_after_symbol(ann, mm_matches$layer_row[m],
+			                                   mm_matches$char[m],
+			                                   mm_matches$layer_occurrence[m]) > 0L
+			mm_matches$main_occurrence[m] <- if (opens) pair[2] else pair[1]
+		}
+	}
+	mm_matches
+}
+
+# Is the cluster in columns first_col..last_col the first or the last thing
+# on its printed line (nothing but blanks between the prefix and the
+# cluster, or behind it)?
+.cluster_at_line_edge <- function(line, first_col, last_col, pad) {
+	if (is.na(line) || is.na(first_col) || is.na(last_col)) return(FALSE)
+	graphemes <- helper_text_graphemes_split(line)
+	before <- if (first_col - 1L > pad) graphemes[(pad + 1L):(first_col - 1L)] else character(0)
+	behind <- if (last_col < length(graphemes)) graphemes[(last_col + 1L):length(graphemes)] else character(0)
+	blank <- function(x) length(x) == 0L || all(stringr::str_detect(x, "^\\s$"))
+	blank(before) || blank(behind)
+}
+
+# Does the grapheme at `index` belong to a word? Letters and digits do, and
+# so does the lengthening colon behind them ("aFLO:" is one word with what
+# follows - the colon counted as a word boundary and "aFLO:" / "jo" were
+# torn apart at a seam, user file 203_002, 2026-12-06).
+.grapheme_in_word <- function(graphemes, index) {
+	if (index < 1L || index > length(graphemes)) return(FALSE)
+	letter <- function(g) stringr::str_detect(g, "^[\\p{L}\\p{N}\\ue000]$")
+	if (letter(graphemes[index])) return(TRUE)
+	if (!identical(graphemes[index], ":")) return(FALSE)
+	at <- index
+	while (at > 1L && identical(graphemes[at - 1L], ":")) at <- at - 1L
+	at > 1L && letter(graphemes[at - 1L])
 }
 
 # Two layer symbols that were matched to the SAME main symbol denote the
