@@ -16,7 +16,7 @@
 #' @param transcriptLengthZero Logical; If \code{TRUE} a transcript with \code{@length.sec <= 0} will be corrected to the largest annotation endsec.
 #' @param annotationsZeroDuration Logical; If \code{TRUE} zero-duration annotations in IntervalTiers will be merged/extended/deleted.
 #' @param tiersMissing Logical; If \code{TRUE} tiers missing in \code{@tiers} slot of the transcript object will be added.
-#' @param warning Logical; If \code{TRUE} a warning notice will be shown upon correction. The notice lists every deleted annotation with its start, tier and content; the warning has the class \code{act_transcript_cured} and carries the fields \code{deleted} (a data frame of the deleted annotations) and \code{lines} (the lines of the notice).
+#' @param warning Logical; If \code{TRUE} a warning notice will be shown upon correction. The notice lists every deleted annotation with its start, tier and content; the warning has the class \code{act_transcript_cured} and carries the fields \code{deleted} (a data frame of the deleted annotations), \code{lines} (the lines of the notice) and \code{transcript} (the name of the transcript).
 #'
 #' @return Transcript object;
 #'
@@ -311,7 +311,8 @@ transcripts_cure_single <- function (t,
 			for (i in seq_along(deleted.lines))
 				bullets <- c(bullets, " " = paste0("{deleted.lines[", i, "]}"))
 			cli::cli_warn(c("Transcript {.val {t@name}} cured:", bullets),
-						  class = "act_transcript_cured", deleted = deleted, lines = deleted.lines)
+						  class = "act_transcript_cured", deleted = deleted, lines = deleted.lines,
+						  transcript = as.character(t@name))
 		}
 	}
 	return(t)
