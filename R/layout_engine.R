@@ -160,6 +160,29 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			if (identical(ann$text, text_before)) break
 		}
 	}
+	# Room for the translations (user decision 2026-12-06): a part of a
+	# joined plain row begins under the first text character of its
+	# utterance. Where it would run into the next part the verbal line is
+	# widened, and an utterance whose part does not fit behind its start
+	# begins a new line. One change per pass, measured again each time.
+	if (!is.null(ann$fragments) && !is.null(ann$text) && any(ann$join %in% TRUE)) {
+		for (pass in seq_len(12L)) {
+			measured <- .render_main_positions(ann, pairs, text_body_width,
+			                                   ref_main, mm_matches, merge_map,
+			                                   main_fragment_starts, arrow_mode,
+			                                   all_anchor_chars)
+			text_before <- ann$text
+			ann <- apply_plain_room(ann, measured, ref_main, text_body_width)
+			if (identical(ann$text, text_before)) break
+			preliminary <- NULL
+		}
+		if (is.null(preliminary) && nrow(mm_matches) > 0) {
+			preliminary <- .render_main_positions(ann, pairs, text_body_width,
+			                                      ref_main, mm_matches, merge_map,
+			                                      main_fragment_starts, arrow_mode,
+			                                      all_anchor_chars)
+		}
+	}
 	# Unfold at break (user rule 2026-08-17): folded marks whose closing
 	# description runs across a line break are split again - one repeat
 	# with those folds vetoed, then the reorder pass distributes closing
@@ -219,23 +242,23 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		lead_allowed <- !isTRUE(ann$is_main[i]) && !is.na(ref_main[i]) &&
 			(ann$startsec[i] < ann$startsec[ref_main[i]] - 0.02 ||
 			 stringr::str_detect(stringr::str_trim(ann$content[i]), "^>>"))
-		pieces <- .plain_join_pieces(ann, i, ref_main, rendered_cache)
-		if (!is.null(pieces)) {
-			# one piece per printed line of the turn, each wrapped on its own
-			parts <- lapply(seq_along(pieces$texts), function(g) render_annotation_tokens(
-				text          = pieces$texts[g],
+		started <- .plain_start_lines(ann, i, ref_main, rendered_cache, width_i,
+		                              single = identical(layout_mode, "mondada"))
+		if (!is.null(started)) {
+			# the frame of a rendered row (placements, lead lines), the lines
+			# come from the parts
+			result <- render_annotation_tokens(
+				text          = "",
 				anchors       = anchor_info$anchors,
-				width         = width_i,
-				prefix_first  = if (g == 1L) ann$prefix_first[i] else ann$prefix_cont[i],
+				width         = Inf,
+				prefix_first  = ann$prefix_cont[i],
 				prefix_cont   = ann$prefix_cont[i],
 				arrow_mode    = arrow_mode,
 				pair_mode     = FALSE,
-				lead_allowed  = g == 1L && lead_allowed,
-				min_description = min_description))
-			result <- parts[[1]]
-			result$lines <- unlist(lapply(parts, `[[`, "lines"))
-			plain_targets[[i]] <<- rep(pieces$lines,
-			                           vapply(parts, function(p) length(p$lines), integer(1)))
+				lead_allowed  = FALSE,
+				min_description = min_description)
+			result$lines <- started$lines
+			plain_targets[[i]] <<- started$targets
 		} else {
 			result <- render_annotation_tokens(
 				text          = ann$text[i],
@@ -1587,32 +1610,260 @@ apply_indent_alignment <- function(ann, report, anchor_chars,
 	if (length(line) == 0) n_main else line[1]
 }
 
-# A joined plain layer row (translation with style join) is printed in
-# pieces: the parts whose utterances end on the same printed line of the
-# merged turn form one piece under that line (user decision 2026-10-11).
-# NULL when the row is not such a row or all parts end on one line.
-.plain_join_pieces <- function(ann, i, ref_main, rendered_cache) {
+# One step of making room for the parts of the joined plain rows of a
+# verbal row, on the measured lines (see the call for the rule):
+#   - a part that would meet the part before it on the same printed line:
+#     blanks in front of its utterance, as many as are missing; more than 8
+#     missing: a hard break in front of the utterance
+#   - a part that runs past the right edge while its utterance is not the
+#     first thing on its line: a hard break in front of the utterance, when
+#     the part then fits on one line or when less than half a line is left
+#     behind its start (with half a line or more it runs on in its column)
+# Only the first such place of a row is changed; the caller measures again.
+apply_plain_room <- function(ann, measured, ref_main, text_body_width) {
+	plain <- which(!ann$is_main & ann$join %in% TRUE & !is.na(ref_main) &
+	               vapply(seq_len(nrow(ann)), function(j) {
+	               	.layer_is_plain(ann$align_chars[j], ann$align_mode[j])
+	               }, logical(1)))
+	if (length(plain) == 0L) return(ann)
+	talk <- function(graphemes) stringr::str_detect(graphemes, "^[\\p{L}\\p{N}]$")
+	for (main_row in unique(ref_main[plain])) {
+		if (!isTRUE(ann$wrap[main_row])) next
+		cache <- measured[[main_row]]
+		utterances <- ann$fragments[[main_row]]
+		if (is.null(cache) || length(cache$lines) == 0L ||
+		    !is.data.frame(utterances) || nrow(utterances) < 2) next
+		pad <- nchar(ann$prefix_cont[main_row])
+		# the width counts from the left edge of the line, prefix included
+		limit <- if (is.finite(text_body_width)) text_body_width else Inf
+		change <- NULL
+		for (j in plain[ref_main[plain] == main_row]) {
+			parts <- ann$fragments[[j]]
+			if (!is.data.frame(parts) || nrow(parts) == 0L) next
+			skip <- if (!is.null(ann$indent_skip)) ann$indent_skip[j] else NA_character_
+			starts <- .fragment_text_starts(cache$lines, utterances, pad, skip)
+			previous_line <- NA_integer_
+			previous_end <- 0L
+			for (f in seq_len(nrow(parts))) {
+				text <- parts$content[f]
+				if (is.na(text)) next
+				text <- stringr::str_squish(text)
+				if (!nzchar(text)) next
+				utterance <- max(c(1L, which(utterances$startsec <= parts$startsec[f] + 0.01)))
+				line <- starts$line[utterance]
+				col <- starts$col[utterance]
+				if (is.na(line) || is.na(col)) next
+				# An utterance that opens with an overlap bracket stays on its
+				# line: its place belongs to the overlap. Taken to a new line,
+				# "[SI?]" of 208_005 was printed nine lines down, behind the
+				# rows of the other speakers that overlap the turn.
+				opens_overlap <- stringr::str_detect(utterances$content[utterance], "^\\s*\\[")
+				if (identical(previous_line, line) && previous_end + 2L > col - 1L) {
+					missing <- previous_end + 2L - (col - 1L)
+					# a wide hole in the talk reads like a silence or an overlap
+					# shift (measured 2026-12-06: most holes 1-5 blanks, single
+					# ones 15-29): beyond a word's width the utterance begins a
+					# new line instead
+					change <- if (missing > 8L && !opens_overlap) list(kind = "break", utterance = utterance)
+					          else list(kind = "pad", utterance = utterance, n = missing)
+					break
+				}
+				graphemes <- helper_text_graphemes_split(cache$lines[line])
+				ahead <- if (col - 1L > pad) graphemes[(pad + 1L):(col - 1L)] else character(0)
+				# measured 2026-12-06: without the second case about 100 parts of
+				# 208_005 and 406_002 ran down the right edge one word per line
+				room <- limit - col + 1L
+				if (is.finite(limit) && nchar(text) > room &&
+				    (nchar(text) <= limit - pad || room < (limit - pad) / 2) &&
+				    any(talk(ahead)) && utterance > 1L && !opens_overlap) {
+					change <- list(kind = "break", utterance = utterance)
+					break
+				}
+				previous_line <- line
+				previous_end <- col + nchar(text) - 1L
+			}
+			if (!is.null(change)) break
+		}
+		if (is.null(change)) next
+		graphemes <- helper_text_graphemes_split(ann$text[main_row])
+		boundary <- .fragment_boundary_in_text(graphemes, utterances, change$utterance)
+		if (is.na(boundary) || boundary <= 1L) next
+		if (identical(change$kind, "break")) {
+			if (identical(graphemes[boundary - 1L], HARD_BREAK_CHAR) ||
+			    identical(graphemes[boundary], HARD_BREAK_CHAR)) next
+			graphemes <- append(graphemes, HARD_BREAK_CHAR, after = boundary - 1L)
+		} else {
+			graphemes <- append(graphemes, rep(" ", change$n), after = boundary - 1L)
+		}
+		ann$text[main_row] <- paste(graphemes, collapse = "")
+	}
+	ann
+}
+
+# Index in the text of a merged verbal row at which fragment `index`
+# begins: in front of the marks and openers that lead its first text
+# character. Found by counting letters and digits, like the starts in the
+# rendered lines; NA when the text does not hold the fragment's talk.
+.fragment_boundary_in_text <- function(graphemes, fragments, index) {
+	talk <- function(x) stringr::str_detect(x, "^[\\p{L}\\p{N}]$")
+	at <- which(talk(graphemes))
+	counts <- vapply(fragments$content, function(content) {
+		if (is.na(content)) 0L else sum(talk(helper_text_graphemes_split(content)))
+	}, integer(1))
+	before <- sum(counts[seq_len(index - 1L)])
+	if (index < 2L || before < 1L || counts[index] < 1L || before + 1L > length(at)) return(NA_integer_)
+	own <- helper_text_graphemes_split(stringr::str_trim(fragments$content[index]))
+	head <- which(talk(own))[1] - 1L
+	as.integer(max(at[before] + 1L, at[before + 1L] - head))
+}
+
+# A joined plain layer row (translation with style join): every part
+# starts directly under the printed line on which ITS utterance begins, in
+# the column of the first text character of that utterance; from there it
+# runs on its own (user decision 2026-12-06: "the translation has to begin
+# where the original begins, after that the two may be divided
+# differently"). Before, the parts whose utterances ENDED on a line were
+# joined with commas under that line with the indent of the first one, so
+# "I loosen up" stood under the line below its "aFLO:jo".
+# Parts of one printed line share a line while two blanks stay between
+# them; a part that would meet the one before it takes a line of its own.
+# A part longer than the room behind its start goes on below it in its
+# column. `single`: also rows of one utterance. NULL when the row is no
+# such row.
+.plain_start_lines <- function(ann, i, ref_main, rendered_cache, width, single = FALSE) {
 	if (isTRUE(ann$is_main[i]) || !isTRUE(ann$join[i]) || is.null(ann$fragments)) return(NULL)
 	if (!.layer_is_plain(ann$align_chars[i], ann$align_mode[i])) return(NULL)
-	fragments <- ann$fragments[[i]]
+	parts <- ann$fragments[[i]]
 	main_row <- ref_main[i]
-	if (!is.data.frame(fragments) || nrow(fragments) < 2 || is.na(main_row)) return(NULL)
+	if (!is.data.frame(parts) || nrow(parts) < 1 || is.na(main_row)) return(NULL)
+	utterances <- ann$fragments[[main_row]]
 	cache <- rendered_cache[[main_row]]
-	if (is.null(cache) || length(cache$lines) < 2) return(NULL)
-	line_of <- vapply(fragments$endsec, function(endsec) {
-		as.integer(.layout_fragment_end_line_in(cache$lines, ann$fragments[[main_row]],
-		                                        nchar(ann$prefix_cont[main_row]), endsec))
-	}, integer(1))
-	if (length(unique(line_of)) < 2) return(NULL)
-	group <- cumsum(c(TRUE, line_of[-1] != line_of[-length(line_of)]))
-	# the text indent (indent "text") stands in front of every piece
-	lead <- if (is.na(ann$text[i])) "" else sub("^( *).*$", "\\1", ann$text[i])
-	texts <- vapply(split(seq_len(nrow(fragments)), group), function(idx) {
-		sep <- fragments$sep_before[idx]
-		sep[1] <- ""
-		paste0(lead, paste0(sep, fragments$content[idx], collapse = ""))
-	}, character(1))
-	list(texts = unname(texts), lines = line_of[!duplicated(group)])
+	# a row of one utterance only where the lines are set under the line of
+	# their target (Mondada); in GAT a row is one annotation and its
+	# translation follows the whole of it
+	if (!is.data.frame(utterances) || nrow(utterances) < (if (isTRUE(single)) 1L else 2L) ||
+	    is.null(cache) || length(cache$lines) == 0) return(NULL)
+	skip <- if (!is.null(ann$indent_skip)) ann$indent_skip[i] else NA_character_
+	starts <- .fragment_text_starts(cache$lines, utterances,
+	                                nchar(ann$prefix_cont[main_row]), skip)
+	prefix <- ann$prefix_cont[i]
+	own_pad <- nchar(prefix)
+	# `width` counts from the left edge of the line, prefix included
+	limit <- if (is.finite(width)) width else Inf
+	lines <- character(0)
+	targets <- integer(0)
+	open_line <- NULL
+	open_target <- NA_integer_
+	close_line <- function() {
+		if (!is.null(open_line)) {
+			lines <<- c(lines, open_line)
+			targets <<- c(targets, open_target)
+		}
+		open_line <<- NULL
+	}
+	for (f in seq_len(nrow(parts))) {
+		text <- parts$content[f]
+		if (is.na(text)) next
+		text <- stringr::str_squish(text)
+		if (!nzchar(text)) next
+		utterance <- max(c(1L, which(utterances$startsec <= parts$startsec[f] + 0.01)))
+		target <- starts$line[utterance]
+		col <- starts$col[utterance]
+		if (is.na(target) || is.na(col)) {
+			target <- if (is.na(open_target)) 1L else open_target
+			col <- own_pad + 1L
+		}
+		col <- max(col, own_pad + 1L)
+		# An utterance that begins near the right edge (after an overlap
+		# shift) and cannot begin a new line: with less than half a line
+		# behind its start the part moves to the left until it fits, instead
+		# of running down the edge one word per line. A word longer than the
+		# room moves it too: no line may run past the width.
+		if (is.finite(limit)) {
+			room <- limit - col + 1L
+			if (nchar(text) > room && room < (limit - own_pad) / 2) {
+				col <- max(own_pad + 1L, limit - nchar(text) + 1L)
+			}
+			longest <- max(nchar(strsplit(text, " ", fixed = TRUE)[[1]]))
+			if (col + longest - 1L > limit) col <- max(own_pad + 1L, limit - longest + 1L)
+		}
+		chunks <- .plain_part_chunks(text, if (is.finite(limit)) limit - col + 1L else Inf)
+		if (!is.null(open_line) &&
+		    (!identical(open_target, target) || nchar(open_line) + 2L > col - 1L)) close_line()
+		if (is.null(open_line)) {
+			open_line <- prefix
+			open_target <- target
+		}
+		open_line <- paste0(open_line, strrep(" ", col - 1L - nchar(open_line)), chunks[1])
+		if (length(chunks) > 1L) {
+			close_line()
+			lines <- c(lines, paste0(prefix, strrep(" ", col - 1L - own_pad), chunks[-1]))
+			targets <- c(targets, rep(target, length(chunks) - 1L))
+		}
+	}
+	close_line()
+	if (length(lines) == 0L) return(NULL)
+	list(lines = lines, targets = targets)
+}
+
+# Words of a part packed into lines of at most `room` characters; a word
+# longer than the room stands alone.
+.plain_part_chunks <- function(text, room) {
+	if (!is.finite(room) || nchar(text) <= room) return(text)
+	words <- strsplit(text, " ", fixed = TRUE)[[1]]
+	chunks <- character(0)
+	current <- ""
+	for (word in words) {
+		if (!nzchar(current)) {
+			current <- word
+		} else if (nchar(current) + 1L + nchar(word) <= room) {
+			current <- paste(current, word)
+		} else {
+			chunks <- c(chunks, current)
+			current <- word
+		}
+	}
+	c(chunks, current)
+}
+
+# Printed line and column of the first text character of every fragment of
+# a merged verbal row. The fragments are found in the rendered lines by
+# counting letters and digits: marks are folded, moved inside their cluster
+# and padded, blanks come and go, but no letter and no digit of the talk is
+# ever added, dropped or moved. The head a text indent skips (marks, latch,
+# "<<all> ", per `skip_regex`) is not the first text character.
+.fragment_text_starts <- function(lines, fragments, pad, skip_regex = NA_character_) {
+	talk <- function(graphemes) stringr::str_detect(graphemes, "^[\\p{L}\\p{N}]$")
+	found <- lapply(seq_along(lines), function(k) {
+		graphemes <- helper_text_graphemes_split(lines[k])
+		at <- which(seq_along(graphemes) > pad & talk(graphemes))
+		if (length(at) == 0L) return(NULL)
+		data.frame(line = k, col = at)
+	})
+	found <- do.call(rbind, found)
+	out <- data.frame(line = rep(NA_integer_, nrow(fragments)),
+	                  col = rep(NA_integer_, nrow(fragments)))
+	if (is.null(found)) return(out)
+	before <- 0L
+	for (f in seq_len(nrow(fragments))) {
+		content <- fragments$content[f]
+		if (is.na(content)) next
+		graphemes <- helper_text_graphemes_split(content)
+		if (length(graphemes) == 0L) next
+		is_talk <- talk(graphemes)
+		head <- 0L
+		if (!is.na(skip_regex)) {
+			skipped <- stringr::str_extract(content, skip_regex)
+			if (!is.na(skipped)) head <- length(helper_text_graphemes_split(skipped))
+		}
+		in_head <- sum(is_talk[seq_len(min(head, length(graphemes)))])
+		if (sum(is_talk) > in_head && before + in_head + 1L <= nrow(found)) {
+			out$line[f] <- found$line[before + in_head + 1L]
+			out$col[f] <- found$col[before + in_head + 1L]
+		}
+		before <- before + sum(is_talk)
+	}
+	out
 }
 
 interleave_layer_lines <- function(result, max_span_blocks = Inf,
