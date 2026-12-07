@@ -54,7 +54,7 @@ corpus_merge <- function(x,
 
 		if (length(conflicts) > 0) {
 			if (conflictTranscripts == "error") {
-				cli::cli_abort("Transcript name conflict during {.fn corpus_merge}: {.val {conflicts}}. Use {.code conflictTranscripts = \"skip\"} or {.code \"overwrite\"} to resolve.")
+				cli::cli_abort("Transcript name conflict during {.code act::corpus_merge()}: {.val {conflicts}}. Use {.code conflictTranscripts = \"skip\"} or {.code \"overwrite\"} to resolve.")
 			} else if (conflictTranscripts == "skip") {
 				src_names <- setdiff(src_names, conflicts)
 				transcripts_skipped <- c(transcripts_skipped, conflicts)

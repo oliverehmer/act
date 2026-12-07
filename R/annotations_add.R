@@ -90,7 +90,7 @@ annotations_add <- function(
   
   # Check if tier exists
   if (!(tierName %in% x@tiers$name)) {
-    cli::cli_abort("Tier {.val {tierName}} does not exist in transcript. Use {.fn tiers_add} first.")
+    cli::cli_abort("Tier {.val {tierName}} does not exist in transcript. Use {.code act::tiers_add()} first.")
   }
   
   # Validate time range

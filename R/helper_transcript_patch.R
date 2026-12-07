@@ -104,7 +104,7 @@ helper_transcript_patch_apply <- function(x, patch, direction = c("backward", "f
 	.assert_transcript(x, arg = "x", missing = missing(x))
 	direction <- match.arg(direction)
 	if (!is.list(patch) || !all(c("annotations", "tiers", "media", "length.sec") %in% names(patch))) {
-		cli::cli_abort("Parameter {.arg patch} needs to be a patch created by {.fn helper_transcript_patch_make}.")
+		cli::cli_abort("Parameter {.arg patch} needs to be a patch created by {.code act::helper_transcript_patch_make()}.")
 	}
 	backward <- identical(direction, "backward")
 
