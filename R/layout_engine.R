@@ -8675,8 +8675,9 @@ helper_layout_symbol_matches <- function(t,
 }
 
 # Collected end-of-export warnings (mixed wrap, unmatched symbols) - one
-# block per affected annotation, with times, problem description and an
-# instruction what to do (plan decision 12, block format 2026-08-10).
+# block per affected annotation: the layer annotation and its main annotation
+# with their full text, then one short line per problem (user 07.12.2026: the
+# concrete annotations instead of a long explanation).
 report_render_warnings <- function(result, transcript_name = "") {
 	warnings <- attr(result, "render_warnings")
 	if (is.null(warnings) || length(warnings) == 0) return(invisible(NULL))
@@ -8688,18 +8689,20 @@ report_render_warnings <- function(result, transcript_name = "") {
 	for (row in unique(rows)) {
 		entries <- warnings[rows == row]
 		first <- entries[[1]]
+		has_main <- !is.null(first$main_tier) && !is.na(first$main_tier)
+		tier_width <- max(nchar(first$tier), if (has_main) nchar(first$main_tier) else 0L)
 		cli::cli_code(" ")
-		cli::cli_verbatim(sprintf("  %s: \"%s\"",
-			first$tier, .shorten_warning_text(first$content, 58)))
-		cli::cli_verbatim(sprintf("  layer time:  %s - %s",
+		cli::cli_verbatim(sprintf("  %s  %s - %s",
+			formatC(first$tier, width = -tier_width),
 			helper_time_format(first$startsec),
 			helper_time_format(first$endsec)))
-		if (!is.null(first$main_tier) && !is.na(first$main_tier)) {
-			cli::cli_verbatim(sprintf("  main tier:   %s: \"%s\"  (%s - %s)",
-				first$main_tier,
-				.shorten_warning_text(first$main_content, 45),
+		cli::cli_verbatim(paste0("  ", .warning_text(first$content)))
+		if (has_main) {
+			cli::cli_verbatim(sprintf("  %s  %s - %s",
+				formatC(first$main_tier, width = -tier_width),
 				helper_time_format(first$main_startsec),
 				helper_time_format(first$main_endsec)))
+			cli::cli_verbatim(paste0("  ", .warning_text(first$main_content)))
 		}
 
 		kinds <- vapply(entries, function(w) w$kind, character(1))
@@ -8707,35 +8710,27 @@ report_render_warnings <- function(result, transcript_name = "") {
 			unmatched <- entries[kinds == "unmatched_symbol"]
 			symbol_chars <- vapply(unmatched, function(w) w$char, character(1))
 			occurrences <- vapply(unmatched, function(w) w$occurrence, numeric(1))
+			partner <- if (has_main) paste0(" in ", first$main_tier) else " in the main annotation"
 			for (symbol_char in unique(symbol_chars)) {
 				occ_label <- paste(sort(occurrences[symbol_chars == symbol_char]),
 				                   collapse = ", ")
-				cli::cli_verbatim(sprintf(
-					"  problem:     symbol \"%s\" (occurrence %s) has no matching \"%s\" in the main annotation",
-					symbol_char, occ_label, symbol_char))
+				cli::cli_verbatim(sprintf("  \"%s\" no. %s has no partner%s",
+					symbol_char, occ_label, partner))
 			}
-			cli::cli_verbatim(paste0(
-				"  what to do:  Check this spot in ELAN: either the matching symbol is\n",
-				"               missing in the main annotation, or the layer annotation\n",
-				"               has too many symbols / belongs to a different turn."))
 		}
 		if (any(kinds == "mixed_wrap")) {
 			mixed <- entries[kinds == "mixed_wrap"]
-			for (w in mixed) {
+			for (symbol_char in unique(vapply(mixed, function(w) w$char, character(1)))) {
 				cli::cli_verbatim(sprintf(
-					"  problem:     target column %d for symbol \"%s\" lies beyond the line width",
-					w$target_col, w$char))
+					"  \"%s\" lies beyond the line width - turn on wrapping or widen the transcript",
+					symbol_char))
 			}
-			cli::cli_verbatim(paste0(
-				"  what to do:  Enable wrapping for this tier (content.wrap) or\n",
-				"               increase the transcript width."))
 		}
 	}
 	cli::cli_code(" ")
 	invisible(NULL)
 }
 
-.shorten_warning_text <- function(x, n) {
-	if (is.null(x) || is.na(x)) return("")
-	if (nchar(x) > n) paste0(substr(x, 1, n - 3), "...") else x
+.warning_text <- function(x) {
+	if (is.null(x) || length(x) == 0 || is.na(x)) "" else x
 }
