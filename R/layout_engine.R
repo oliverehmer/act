@@ -175,7 +175,12 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	# widened, and an utterance whose part does not fit behind its start
 	# begins a new line. One change per pass, measured again each time.
 	if (!is.null(ann$fragments) && !is.null(ann$text) && any(ann$join %in% TRUE)) {
-		for (pass in seq_len(12L)) {
+		# a long merged turn needs passes in proportion to its utterances: with
+		# a fixed 12 the parts after the twelfth change were never placed (the
+		# turn of TeaF in 406_002, glosses of 203_047, measured 2026-12-07)
+		utterance_counts <- vapply(ann$fragments, function(x) if (is.data.frame(x)) nrow(x) else 0L, integer(1))
+		passes <- 12L + 3L * max(c(0L, utterance_counts[ann$is_main %in% TRUE]))
+		for (pass in seq_len(passes)) {
 			measured <- .render_main_positions(ann, pairs, text_body_width,
 			                                   ref_main, mm_matches, merge_map,
 			                                   main_fragment_starts, arrow_mode,
@@ -369,6 +374,24 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	ann <- indented$ann
 	if (!is.null(report_so_far)) report_list <- list(indented$report)
 	ann <- .pad_lone_symbol_lines(ann, all_anchor_chars, lone_symbol_fill)
+	# Both steps above can shift a verbal line to the right; the rows with
+	# anchors move with it, the joined plain rows (translation, gloss) have
+	# none and were set on the line before the shift: they are set again on
+	# the final line (212_001 line 02: 7 columns too early, measured
+	# 2026-12-07).
+	for (i in which(!ann$is_main & !is.na(ref_main))) {
+		main_row <- ref_main[i]
+		if (identical(ann$rendered_lines[[main_row]], rendered_lines[[main_row]])) next
+		final_cache <- list()
+		final_cache[[main_row]] <- list(lines = ann$rendered_lines[[main_row]])
+		length(final_cache) <- nrow(ann)
+		started <- .plain_start_lines(ann, i, ref_main, final_cache,
+		                              if (isTRUE(ann$wrap[i])) text_body_width else Inf,
+		                              single = identical(layout_mode, "mondada"))
+		if (is.null(started)) next
+		ann$rendered_lines[[i]] <- gsub(KEEP_TOGETHER_CHAR, " ", started$lines, fixed = TRUE)
+		ann$plain_line_targets[[i]] <- started$targets
+	}
 	attr(ann, "anchor_report") <- if (length(report_list) > 0) {
 		do.call(rbind, report_list)
 	} else {
@@ -1794,8 +1817,8 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width) {
 				# "[SI?]" of 208_005 was printed nine lines down, behind the
 				# rows of the other speakers that overlap the turn.
 				opens_overlap <- stringr::str_detect(utterances$content[utterance], "^\\s*\\[")
-				if (identical(previous_line, line) && previous_end + 2L > col - 1L) {
-					missing <- previous_end + 2L - (col - 1L)
+				if (identical(previous_line, line) && previous_end + 1L > col - 1L) {
+					missing <- previous_end + 1L - (col - 1L)
 					# a wide hole in the talk reads like a silence or an overlap
 					# shift (measured 2026-12-06: most holes 1-5 blanks, single
 					# ones 15-29): beyond a word's width the utterance begins a
@@ -1806,12 +1829,18 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width) {
 				}
 				graphemes <- helper_text_graphemes_split(cache$lines[line])
 				ahead <- if (col - 1L > pad) graphemes[(pad + 1L):(col - 1L)] else character(0)
+				# the letters of the utterance's own head ("<<all> ") stand in front
+				# of its first text character too, but they are no talk before it:
+				# counted, "+<<all> (nos)_vamos" of 212_001 was broken off its "+"
+				# and the "+" stood alone on a numbered line (measured 2026-12-07)
+				own_head <- if (is.na(skip)) NA_character_ else stringr::str_extract(utterances$content[utterance], skip)
+				own_head_talk <- if (is.na(own_head)) 0L else sum(talk(helper_text_graphemes_split(own_head)))
 				# measured 2026-12-06: without the second case about 100 parts of
 				# 208_005 and 406_002 ran down the right edge one word per line
 				room <- limit - col + 1L
 				if (is.finite(limit) && nchar(text) > room &&
 				    (nchar(text) <= limit - pad || room < (limit - pad) / 2) &&
-				    any(talk(ahead)) && utterance > 1L && !opens_overlap) {
+				    sum(talk(ahead)) > own_head_talk && utterance > 1L && !opens_overlap) {
 					change <- list(kind = "break", utterance = utterance)
 					break
 				}
@@ -1861,8 +1890,9 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width) {
 # differently"). Before, the parts whose utterances ENDED on a line were
 # joined with commas under that line with the indent of the first one, so
 # "I loosen up" stood under the line below its "aFLO:jo".
-# Parts of one printed line share a line while two blanks stay between
-# them; a part that would meet the one before it takes a line of its own.
+# Parts of one printed line share a line while one blank stays between
+# them (user 2026-12-07; until then two); a part that would meet the one
+# before it takes a line of its own.
 # A part longer than the room behind its start goes on below it in its
 # column. `single`: also rows of one utterance. NULL when the row is no
 # such row.
@@ -1925,7 +1955,7 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width) {
 		}
 		chunks <- .plain_part_chunks(text, if (is.finite(limit)) limit - col + 1L else Inf)
 		if (!is.null(open_line) &&
-		    (!identical(open_target, target) || nchar(open_line) + 2L > col - 1L)) close_line()
+		    (!identical(open_target, target) || nchar(open_line) + 1L > col - 1L)) close_line()
 		if (is.null(open_line)) {
 			open_line <- prefix
 			open_target <- target
