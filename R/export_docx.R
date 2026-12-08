@@ -395,6 +395,7 @@ get_style_user <- function(l, name) {
 		content.wrap      = TRUE,
 		content.join      = FALSE,
 		content.join.separator = NA_character_,
+		content.rectangle = 0,
 		space.after       = NA_character_,
 		comment           = NA_character_,
 		stringsAsFactors  = FALSE

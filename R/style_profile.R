@@ -326,7 +326,7 @@ helper_style_video <- function(style, tierNames) {
 		                symbol.merge = TRUE, tolerance.point = 0.2,
 		                tolerance.gesture = 0.5, fill = "-", block.height = 2,
 		                min.description = 10, max.span.blocks = 3,
-		                fig.replace = TRUE),
+		                fig.replace = TRUE, layer.rows = "person"),
 		styles = list()
 	)
 }
@@ -442,7 +442,8 @@ helper_style_video <- function(style, tierNames) {
 		block.height = .style_num(v[["block.height"]], d$advanced$block.height),
 		min.description = .style_num(v[["min.description"]], d$advanced$min.description),
 		max.span.blocks = .style_num(v[["max.span.blocks"]], d$advanced$max.span.blocks),
-		fig.replace = .style_lgl(v[["fig.replace"]], d$advanced$fig.replace))
+		fig.replace = .style_lgl(v[["fig.replace"]], d$advanced$fig.replace),
+		layer.rows = .style_chr(v[["layer.rows"]], d$advanced$layer.rows))
 	profile$styles <- lapply(profile[["styles"]], .style_normalize_style)
 	profile$styles.order <- NULL
 	profile$styles.remove <- NULL
@@ -497,6 +498,7 @@ helper_style_video <- function(style, tierNames) {
 	# score mode: a plain layer (translation) joins the parts of a turn
 	out$join <- .style_lgl(s[["join"]], FALSE)
 	out$join.separator <- .style_chr(s[["join.separator"]])
+	out$rectangle <- max(0, round(.style_num(s[["rectangle"]], 0)))
 	out
 }
 
@@ -579,6 +581,9 @@ helper_style_video <- function(style, tierNames) {
 	if (v$min.description < 0) p <- c(p, paste0("minimum room is ", v$min.description, "; the minimum is 0."))
 	if (v$max.span.blocks < 1) p <- c(p, paste0("span is ", v$max.span.blocks, "; the minimum is 1."))
 	if (nchar(v$fill) != 1) p <- c(p, "the fill character must be exactly one character.")
+	if (!v$layer.rows %in% c("person", "start")) {
+		p <- c(p, paste0("layer rows is '", v$layer.rows, "'; allowed: person, start."))
+	}
 	aw <- profile$acronym$width
 	if (aw < 0 || aw > 25) {
 		p <- c(p, paste0("acronym width is ", aw, "; allowed: 1 to 25, or 0 for the full name."))
@@ -890,6 +895,7 @@ helper_style_video <- function(style, tierNames) {
 			content.indent.align.arrow = NA_character_,
 			content.join = if (is_space) FALSE else isTRUE(s$join),
 			content.join.separator = if (is_space) NA_character_ else .style_na(s$join.separator),
+			content.rectangle = if (is_space || is.null(s$rectangle)) 0 else s$rectangle,
 			content.wrap = !is_space,
 			space.after = NA_character_,
 			comment = NA_character_,
@@ -930,6 +936,6 @@ helper_style_video <- function(style, tierNames) {
 	           content.indent.text.skip = character(0), content.indent.align.char = character(0),
 	           content.indent.align.filler.inside = character(0), content.indent.align.mode = character(0),
 	           content.indent.align.arrow = character(0), content.join = logical(0),
-	           content.join.separator = character(0), content.wrap = logical(0),
+	           content.join.separator = character(0), content.rectangle = numeric(0), content.wrap = logical(0),
 	           space.after = character(0), comment = character(0), stringsAsFactors = FALSE)
 }
