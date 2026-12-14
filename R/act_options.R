@@ -206,7 +206,7 @@
 	act.layout.rectangle.max.lines = list(
 		value       = 1L,
 		group       = "layout",
-		description = "Line cap of the automatic rectangle layout for layer descriptions: 0 disables rectangles entirely (manual markers included), 1 disables only the automatic ones, 2 and more allow automatic rectangles up to that many lines. Default 1: only the manual markers draw rectangles"
+		description = "Line cap of the automatic rectangle layout for layer descriptions: 0 and 1 disable the automatic ones, 2 and more allow automatic rectangles up to that many lines. A manual marker holds with every value. Default 1: only the manual markers draw rectangles"
 	),
 	act.layout.numberstart.char = list(
 		value       = "\u2460",

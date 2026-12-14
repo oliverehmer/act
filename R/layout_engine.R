@@ -140,6 +140,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	ref_main <- resolve_reference_main(ann)
 	ann <- .rect_sign_to_utterances(ann, ref_main)
 	rect_forced <- .rect_sign_keys(ann, forced = TRUE)
+	ann <- .rect_sign_rows(ann, ref_main, rect_forced)
 	rect_off_start <- c(.rect_off_but_forced(rect_off_start, rect_forced, ann), .rect_sign_keys(ann, forced = FALSE))
 	mm_matches <- compute_mm_symbol_matches(ann, ref_main,
 		tier_wide = !identical(layout_mode, "mondada"))
@@ -2767,7 +2768,8 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 				previous_line <- line
 				previous_end <- col + nchar(text) - 1L
 				if (rectangle && identical(ends[utterance], line) &&
-				    !paste(main_row, utterance, sep = ":") %in% rect_off) {
+				    !paste(main_row, utterance, sep = ":") %in% rect_off &&
+				    !(.rect_sign_only(ann, j) && !isTRUE(.rect_sign_lines(utterances)[utterance] >= 2L))) {
 					width <- edges$right[utterance] - col + 1L
 					asked <- .rect_sign_lines(utterances)[utterance]
 					need <- .plain_rect_width(text, if (!is.na(asked) && asked >= 2L) asked else rect_rows)
@@ -2942,7 +2944,8 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 	if (rect_rows > 0L && is.finite(limit) && !paste0(main_row, ":*") %in% rect_off) {
 		return(.plain_start_lines_rect(parts, utterances, cache$lines, starts, prefix, limit,
 		                               nchar(ann$prefix_cont[main_row]),
-		                               off = paste(main_row, seq_len(nrow(utterances)), sep = ":") %in% rect_off))
+		                               off = paste(main_row, seq_len(nrow(utterances)), sep = ":") %in% rect_off |
+		                               	(.rect_sign_only(ann, i) & !(.rect_sign_lines(utterances) >= 2L) %in% TRUE)))
 	}
 	lines <- character(0)
 	targets <- integer(0)
@@ -3105,6 +3108,25 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 # sign, 0 = no rectangle.
 .rect_sign_lines <- function(utterances) {
 	if (is.null(utterances$rect_lines)) rep(NA_integer_, nrow(utterances)) else utterances$rect_lines
+}
+
+# A joined plain row whose profile gives it no rectangle gets one where a sign
+# asks for it (user 14.12.2026: the sign works everywhere). `rect_sign_only`
+# marks these rows: their utterances without a sign print as without a rectangle.
+.rect_sign_rows <- function(ann, ref_main, rect_forced) {
+	ann$rect_sign_only <- rep(FALSE, nrow(ann))
+	if (length(rect_forced) == 0L) return(ann)
+	if (is.null(ann$plain_rectangle)) ann$plain_rectangle <- rep(0L, nrow(ann))
+	mains <- as.integer(unique(stringr::str_extract(rect_forced, "^[0-9]+")))
+	rows <- which(!ann$is_main & ann$join %in% TRUE & ref_main %in% mains &
+	              vapply(seq_len(nrow(ann)), function(j) .plain_rectangle_rows(ann, j) == 0L, logical(1)))
+	ann$plain_rectangle[rows] <- RECTANGLE_SIGN_LINES
+	ann$rect_sign_only[rows] <- TRUE
+	ann
+}
+
+.rect_sign_only <- function(ann, i) {
+	isTRUE(ann$rect_sign_only[i])
 }
 
 # "main row:utterance" of the utterances whose sign forbids the rectangle
@@ -5016,8 +5038,8 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
 				# line count (opening line plus full lines; the closing
 				# line carries the last word). The cap comes from a manual
 				# directive for THIS segment, otherwise from the option
-				# act.layout.rectangle.max.lines (0 = never, 1 = automatic
-				# off, N = automatic up to N lines). Manual directives skip
+				# act.layout.rectangle.max.lines (0 and 1 = automatic
+				# off, N = automatic up to N lines; a sign holds with every value). Manual directives skip
 				# the min_description threshold; longer descriptions keep
 				# the full line width (user decisions 2026-08-17 and
 				# 2026-08-19, PLAN_rectangle).
@@ -5032,9 +5054,7 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
 							hit_directive[length(hit_directive)]]
 					}
 				}
-				rect_cap <- if (rect_option <= 0L) {
-					0L
-				} else if (!is.na(directive_cap)) {
+				rect_cap <- if (!is.na(directive_cap)) {
 					directive_cap
 				} else if (rect_option >= 2L) {
 					rect_option
@@ -9619,9 +9639,9 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 		if (is.null(marks) || nrow(marks) == 0) next
 		align_chars_i <- ann$format.align.char[i]
 		if (is.na(align_chars_i) || !nzchar(align_chars_i)) next
-		ann$rect_directives[[i]] <- .resolve_rectangle_marks(
+		ann$rect_directives[i] <- list(.resolve_rectangle_marks(
 			ann$content_render[i], marks, align_chars_i,
-			block_height)
+			block_height))
 	}
 
 	# A space directly after the leading annotation symbol is dropped in
@@ -10468,6 +10488,8 @@ build_alignment_report <- function(result, plan, transcript_name,
 	for (k in seq_len(nrow(marks))) {
 		from <- marks$index[k]
 		candidates <- which(is_anchor & seq_along(graphemes) >= from)
+		# a sign typed behind the last symbol counts for the segment in front of it
+		if (length(candidates) == 0) candidates <- utils::tail(which(is_anchor), 1L)
 		if (length(candidates) == 0) next
 		p <- candidates[1]
 		close_char <- graphemes[p]
