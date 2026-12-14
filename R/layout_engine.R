@@ -19,6 +19,10 @@ HARD_BREAK_CHAR <- "\u23ce"
 # the parts it joins simply become one word. Both happen BEFORE alignment,
 # so no column ever shifts at render time.
 KEEP_TOGETHER_CHAR <- "\ue000"
+# A description up to this many columns too long for the room between its two
+# marks gets blanks instead of a second row (user 14.12.2026: three; with ten
+# the talk of 402_009 line 03 was torn apart to spare one layer row).
+SMALL_SHORTAGE_MAX <- 3L
 
 # ===== TOP LEVEL =====
 
@@ -61,18 +65,21 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			text <- stringr::str_detect(torn, "[|]text$")
 			list(text = tabulate(turn[text], length(turns)), fill = tabulate(turn[!text], length(turns)))
 		})
-		# Fewer paired marks is worse in any case: in 706_002 12-08b a layer seam
-		# folded where the verbal row keeps two marks, the closing "+" behind
-		# "E::So." read as opening, "+%" slid to the next line and five marks lost
-		# their partner (PLAN_layer_fold_role.md).
-		placed <- lapply(runs[1:2], function(run) {
+		# More marks without a partner is worse in any case: in 706_002 12-08b a
+		# layer seam folded where the verbal row keeps two marks, the closing "+"
+		# behind "E::So." read as opening, "+%" slid to the next line and five
+		# marks lost their partner (PLAN_layer_fold_role.md). Counted are the marks
+		# without a partner, not the paired ones: with the rectangle fewer marks
+		# are doubled at line ends, and the paired count fell by two although no
+		# mark lost its partner (706_002, measured 14.12.2026).
+		unpaired <- lapply(runs[1:2], function(run) {
 			specs <- do.call(rbind, lapply(run$anchor_specs, function(spec) {
 				if (is.data.frame(spec) && nrow(spec) > 0L) spec[, c("source_row", "status"), drop = FALSE] else NULL
 			}))
 			if (is.null(specs)) return(integer(length(turns)))
-			tabulate(match(specs$source_row[specs$status %in% "placed"], turns), length(turns))
+			tabulate(match(specs$source_row[!specs$status %in% "placed"], turns), length(turns))
 		})
-		worse <- turns[placed[[1]] < placed[[2]] | counts[[1]]$text > counts[[2]]$text |
+		worse <- turns[unpaired[[1]] > unpaired[[2]] | counts[[1]]$text > counts[[2]]$text |
 		               (counts[[1]]$text == counts[[2]]$text & counts[[1]]$fill > counts[[2]]$fill)]
 		if (length(worse) == 0L) return(runs[[1]])
 		if (all(turns %in% worse)) return(runs[[2]])
@@ -351,6 +358,73 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 				})
 			if (identical(ann$text, text_before)) break
 		}
+		# Rule 2.3 is asked once more on the layout that stays: the steps above
+		# take back fill and breaks, and a description that then no longer fits
+		# behind its mark was never asked again (12 of 48 test prints, measured
+		# 13.12.2026). Each round: the early break, the widening, the room for the
+		# translations (the widening takes their blanks away), then the nets that
+		# keep a word or a mark from standing alone.
+		for (again in seq_len(6L)) {
+			text_start <- ann$text
+			measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, merge_map,
+			                                   main_fragment_starts, arrow_mode, all_anchor_chars)
+			ann <- apply_main_break_hints(ann, mm_matches, measured, text_body_width, min_description,
+			                              anchor_chars = all_anchor_chars, merge_map = merge_map,
+			                              closing_first = !is.null(symbol_order))
+			if (identical(ann$text, text_start)) break
+			for (pass in seq_len(4L)) {
+				before <- ann$text
+				measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, merge_map,
+				                                   main_fragment_starts, arrow_mode, all_anchor_chars)
+				ann <- apply_mm_span_stretch(ann, mm_matches, all_anchor_chars, merge_map, measured, text_body_width)
+				if (identical(ann$text, before)) break
+			}
+			if (plain_rows) {
+				for (pass in seq_len(12L)) {
+					before <- ann$text
+					measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, merge_map,
+					                                   main_fragment_starts, arrow_mode, all_anchor_chars)
+					ann <- apply_plain_room(ann, measured, ref_main, text_body_width,
+					                        mm_matches = mm_matches, merge_map = merge_map,
+					                        anchor_chars = all_anchor_chars,
+					                        closing_first = !is.null(symbol_order), rect_off = rect_off)
+					if (identical(ann$text, before)) break
+				}
+			}
+			ann <- .drop_lone_word_breaks(ann, all_anchor_chars)
+			for (pass in seq_len(4L)) {
+				before <- ann$text
+				measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, merge_map,
+				                                   main_fragment_starts, arrow_mode, all_anchor_chars)
+				ann <- .drop_mark_only_breaks(ann, measured, all_anchor_chars, no_fold = no_fold, merge_map = merge_map)
+				if (identical(ann$text, before)) break
+			}
+		}
+		# The fill in front of a closing mark (rule 3.6) is looked at after the
+		# re-ask too: it left 22 blanks and a line of "|]" alone in 206_003.
+		for (pass in seq_len(8L)) {
+			measured <- .render_main_positions(ann, pairs, text_body_width,
+			                                   ref_main, mm_matches, merge_map,
+			                                   main_fragment_starts, arrow_mode,
+			                                   all_anchor_chars)
+			text_before <- ann$text
+			ann <- .drop_fill_before_closing(ann, measured, mm_matches, merge_map,
+				all_anchor_chars,
+				measure_row = function(tried, i) {
+					.render_main_row(tried, i, measured, pairs, text_body_width,
+					                 ref_main, mm_matches, merge_map,
+					                 main_fragment_starts, arrow_mode,
+					                 all_anchor_chars)
+				})
+			if (identical(ann$text, text_before)) break
+		}
+		measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, merge_map,
+		                                   main_fragment_starts, arrow_mode, all_anchor_chars)
+		ann <- .widen_small_shortage(ann, measured, mm_matches, merge_map, all_anchor_chars, text_body_width,
+			measure_row = function(tried, i) {
+				.render_main_row(tried, i, measured, pairs, text_body_width, ref_main, mm_matches, merge_map,
+				                 main_fragment_starts, arrow_mode, all_anchor_chars)
+			}, max_blanks = SMALL_SHORTAGE_MAX)
 	}
 	seam_rerun <- FALSE
 	if (nrow(mm_matches) > 0 && is.finite(text_body_width)) {
@@ -687,6 +761,11 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 .render_main_row <- function(ann, i, cache, pairs, text_body_width, ref_main,
                              mm_matches, merge_map, main_fragment_starts,
                              arrow_mode, all_anchor_chars) {
+	# A single row is measured against the rows before it only, as in the whole
+	# pass: with the later rows in the cache the control measurement of an
+	# unchanged row gave other lines (24 of 1609 measurements, 13.12.2026), and
+	# steps that compare a try with it decided on a layout that never prints.
+	if (length(cache) >= i) cache[seq.int(i, length(cache))] <- list(NULL)
 	anchor_info <- compute_anchors(ann, i, cache, pairs, text_body_width,
 	                               ref_main, mm_matches, merge_map,
 	                               main_fragment_starts)
@@ -797,6 +876,10 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 			} else if (!is.null(split) && split$closing > 0L) {
 				splits[[as.character(index)]] <- list(first = first, marks = split$graphemes)
 			}
+			# no early break inside an overlap bracket, and none where a break stands
+			# (asked again on the settled layout, the rule set a second one)
+			if (sum(graphemes[seq_len(index - 1L)] == "[") > sum(graphemes[seq_len(index - 1L)] == "]")) next
+			if (isTRUE(graphemes[index - 1L] == HARD_BREAK_CHAR) || isTRUE(graphemes[index] == HARD_BREAK_CHAR)) next
 			breaks <- c(breaks, index)
 		}
 		if (length(breaks) == 0) next
@@ -993,7 +1076,7 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 						                       	sum(graphemes[seq_len(at)] == graphemes[at]), ,
 						                       drop = FALSE]
 						if (nrow(hit) == 0L ||
-						    hit$col[1] + spans$size[s] + 2L > text_body_width) {
+						    hit$col[1] + spans$size[s] + 1L > text_body_width) {
 							return(NA_integer_)
 						}
 					}
@@ -1023,6 +1106,70 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 				}
 			}
 			if (!identical(ann$text[r], paste(graphemes, collapse = ""))) break
+		}
+	}
+	ann
+}
+
+# A description a few columns too long for the room between its two marks on
+# one verbal line gets these columns as blanks in front of the closing mark;
+# what follows the closing mark on that line goes to the next line (user
+# 14.12.2026, 702_001 line 04: two blanks instead of a whole line). The
+# widening cannot do it: the run behind the mark wraps as a whole, the mark
+# leaves the line and rule 3.6 takes the blanks back. At most `max_blanks`;
+# kept only when the row gets no line more and the description then fits.
+.widen_small_shortage <- function(ann, measured, mm_matches, merge_map, anchor_chars,
+                                  text_body_width, measure_row, max_blanks) {
+	marks <- setdiff(anchor_chars, "[")
+	for (r in unique(mm_matches$main_row)) {
+		if (!isTRUE(ann$is_main[r]) || !isTRUE(ann$wrap[r]) || is.na(ann$text[r])) next
+		for (attempt in seq_len(6L)) {
+			cache <- measured[[r]]
+			if (is.null(cache)) break
+			graphemes <- helper_text_graphemes_split(ann$text[r])
+			count <- length(graphemes)
+			spans <- .main_row_spans(ann, mm_matches, merge_map, r, graphemes)
+			spans <- spans[is.finite(spans$open) & is.finite(spans$close) & spans$close > spans$open, , drop = FALSE]
+			changed <- FALSE
+			for (s in seq_len(nrow(spans))) {
+				at_open <- spans$open[s]
+				at_close <- spans$close[s]
+				open_hit <- .position_of_mark(cache, graphemes[at_open], sum(graphemes[seq_len(at_open)] == graphemes[at_open]))
+				close_hit <- .position_of_mark(cache, graphemes[at_close], sum(graphemes[seq_len(at_close)] == graphemes[at_close]))
+				if (is.null(open_hit) || is.null(close_hit) || open_hit$line != close_hit$line) next
+				short <- open_hit$col + spans$size[s] + 1L - close_hit$col
+				if (short < 1L || short > max_blanks) next
+				if (open_hit$col + spans$size[s] + 1L > text_body_width) next
+				first <- at_close
+				while (first - 1L > at_open && graphemes[first - 1L] %in% marks) first <- first - 1L
+				if (first - 1L <= at_open || .grapheme_in_word(graphemes, first - 1L)) next
+				last <- at_close
+				while (last < count && graphemes[last + 1L] %in% marks) last <- last + 1L
+				tried_g <- append(graphemes, rep(" ", short), after = first - 1L)
+				end <- last + short
+				if (end < length(tried_g) && tried_g[end + 1L] != HARD_BREAK_CHAR) {
+					rest <- end + 1L
+					while (rest <= length(tried_g) && tried_g[rest] == " ") rest <- rest + 1L
+					stop_at <- rest
+					while (stop_at <= length(tried_g) && tried_g[stop_at] != " " && tried_g[stop_at] != HARD_BREAK_CHAR) stop_at <- stop_at + 1L
+					# the tail that goes down takes the break behind it along
+					if (stop_at <= length(tried_g) && tried_g[stop_at] == HARD_BREAK_CHAR) tried_g <- tried_g[-stop_at]
+					tried_g <- append(tried_g, HARD_BREAK_CHAR, after = end)
+				}
+				tried <- ann
+				tried$text[r] <- paste(tried_g, collapse = "")
+				again <- measure_row(tried, r)
+				if (length(again$lines) > length(cache$lines)) next
+				new_close <- .position_of_mark(again, close_hit$char, close_hit$occurrence)
+				new_open <- .position_of_mark(again, open_hit$char, open_hit$occurrence)
+				if (is.null(new_close) || is.null(new_open) || new_close$line != new_open$line ||
+				    new_close$col != new_open$col + spans$size[s] + 1L) next
+				ann <- tried
+				measured[[r]] <- again
+				changed <- TRUE
+				break
+			}
+			if (!changed) break
 		}
 	}
 	ann
@@ -7182,12 +7329,16 @@ apply_symbol_merge <- function(ann, anchor_char_set, mm_matches = NULL,
                                time_tolerance_point = 0.2,
                                no_fold = NULL) {
 	merge_map <- vector("list", nrow(ann))
-	events <- list()
-	for (r in seq_len(nrow(ann))) {
+	events <- vector("list", nrow(ann))
+	# verbal rows first: a layer row asks their fold table whether the partners
+	# of two of its marks are one printed mark
+	is_main <- if (is.null(ann$is_main)) rep(FALSE, nrow(ann)) else ann$is_main %in% TRUE
+	for (r in c(which(is_main), which(!is_main))) {
 		if (is.na(ann$content[r])) next
 		graphemes <- helper_text_graphemes_split(ann$content[r])
 		if (length(graphemes) == 0) next
 		keep <- rep(TRUE, length(graphemes))
+		is_main_row <- isTRUE(ann$is_main[r])
 		seam_blanks <- .seam_blank_positions(ann, r, graphemes)
 		occ_original <- list()
 		occ_merged <- list()
@@ -7207,9 +7358,12 @@ apply_symbol_merge <- function(ann, anchor_char_set, mm_matches = NULL,
 				mergeable <- in_cluster && !vetoed &&
 					.symbols_time_equivalent(ann, mm_matches, r, g,
 					                         cluster_first[[g]], original,
-					                         tol_g)
+					                         tol_g) &&
+					(is_main[r] ||
+					 .layer_marks_share_main_mark(mm_matches, merge_map, r, g,
+					                              cluster_first[[g]], original))
 				if (in_cluster) {
-					events[[length(events) + 1]] <- data.frame(
+					events[[r]][[length(events[[r]]) + 1]] <- data.frame(
 						row = r, char = g,
 						occurrence_first = cluster_first[[g]],
 						occurrence_second = original,
@@ -7235,6 +7389,16 @@ apply_symbol_merge <- function(ann, anchor_char_set, mm_matches = NULL,
 			} else if (g_idx %in% seam_blanks) {
 				# the blank the engine set between two annotations is no
 				# distance in time: the marks on its two sides are one cluster
+			} else if (is_main_row && g == " " &&
+			           isTRUE({
+			           	nxt <- g_idx + 1L
+			           	while (nxt <= length(graphemes) && graphemes[nxt] == " ") nxt <- nxt + 1L
+			           	nxt <= length(graphemes) && g_idx > 1L && graphemes[g_idx - 1L] %in% anchor_char_set &&
+			           		!is.null(cluster[[graphemes[nxt]]])
+			           })) {
+				# a typed blank between two equal marks of the same time does not
+				# part them: rule 3.2 holds in the verbal row too ("para+ +aBAjo"
+				# printed two marks side by side, 706_002; user 14.12.2026)
 			} else if (g == "=") {
 				# Latching means "no gap": a "=" between two marks does not
 				# end the cluster, so "|=|" folds to one "|" under the
@@ -7250,8 +7414,36 @@ apply_symbol_merge <- function(ann, anchor_char_set, mm_matches = NULL,
 		}
 		merge_map[[r]] <- map_row
 	}
+	events <- unlist(events, recursive = FALSE)
 	list(ann = ann, map = merge_map,
 	     events = if (length(events) > 0) do.call(rbind, events) else NULL)
+}
+
+# Two equal marks side by side in a layer row are one mark only when their
+# partners in the verbal row are one printed mark. With two printed verbal
+# marks ("atras.%(0.2)%" over "band%%....", 706_002) the folded mark got the
+# place of the first one alone: the next description began too early and the
+# second verbal mark stayed empty (user 13.12.2026). A half without a
+# partner folds as before.
+.layer_marks_share_main_mark <- function(mm_matches, merge_map, layer_row, char,
+                                         occurrence_first, occurrence_second) {
+	if (is.null(mm_matches) || nrow(mm_matches) == 0) return(TRUE)
+	first <- .layer_mark_printed_partner(mm_matches, merge_map, layer_row, char,
+	                                     occurrence_first)
+	second <- .layer_mark_printed_partner(mm_matches, merge_map, layer_row, char,
+	                                      occurrence_second)
+	if (is.null(first) || is.null(second) || identical(first, second)) return(TRUE)
+	FALSE
+}
+
+.layer_mark_printed_partner <- function(mm_matches, merge_map, layer_row, char,
+                                        occurrence) {
+	hit <- which(mm_matches$layer_row == layer_row & mm_matches$char == char &
+	             mm_matches$layer_occurrence == occurrence)
+	if (length(hit) == 0) return(NULL)
+	main_row <- mm_matches$main_row[hit[1]]
+	as.integer(c(main_row, remap_symbol_occurrence(merge_map, main_row, char,
+	                                               mm_matches$main_occurrence[hit[1]])))
 }
 
 # Unfold at break: a fold is undone when the closing description of the
@@ -9368,7 +9560,11 @@ identical_chr <- function(x, value) {
 	parts <- .STYLE_INDENT_TEXT_SKIP
 	chars <- strsplit(align_chars, "")[[1]]
 	if (length(chars) > 0) {
-		parts <- c(parts, paste0("[", paste(stringr::str_escape(chars), collapse = ""), "]"))
+		# a blank typed behind a mark does not end the head: with "% (0.6)" the
+		# digits of the pause counted as talk, the pause became a boundary for
+		# the translation before it and the indent stopped at "<<f>"
+		# (706_002 line 23, 402_009 line 06; 14.12.2026)
+		parts <- c(parts, paste0("[", paste(stringr::str_escape(chars), collapse = ""), "]\\s*"))
 	}
 	paste0("^(", paste(parts, collapse = "|"), ")*")
 }
