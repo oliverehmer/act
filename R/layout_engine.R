@@ -23,6 +23,9 @@ KEEP_TOGETHER_CHAR <- "\ue000"
 # marks gets blanks instead of a second row (user 14.12.2026: three; with ten
 # the talk of 402_009 line 03 was torn apart to spare one layer row).
 SMALL_SHORTAGE_MAX <- 3L
+# Rows of the rectangle a sign without a number asks for in a gloss or a
+# translation (user 14.12.2026).
+RECTANGLE_SIGN_LINES <- 3L
 
 # ===== TOP LEVEL =====
 
@@ -135,6 +138,9 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	pairs <- flattened$pairs
 
 	ref_main <- resolve_reference_main(ann)
+	ann <- .rect_sign_to_utterances(ann, ref_main)
+	rect_forced <- .rect_sign_keys(ann, forced = TRUE)
+	rect_off_start <- c(.rect_off_but_forced(rect_off_start, rect_forced, ann), .rect_sign_keys(ann, forced = FALSE))
 	mm_matches <- compute_mm_symbol_matches(ann, ref_main,
 		tier_wide = !identical(layout_mode, "mondada"))
 	ann_updated <- attr(mm_matches, "ann_updated")
@@ -494,7 +500,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	# dropped: on an earlier layout it took the rectangles of 12-08b too. The
 	# whole layout is made again from the start, with those utterances off.
 	if (nrow(mm_matches) > 0 && is.finite(text_body_width) && rect_rounds < 3L) {
-		lonely <- .plain_rect_lonely_parts(ann, measured, ref_main, rect_off, text_body_width)
+		# a rectangle the sign asks for is not taken back
+		lonely <- setdiff(.plain_rect_lonely_parts(ann, measured, ref_main, rect_off, text_body_width), rect_forced)
 		if (length(lonely) > 0L) {
 			rect_off <- c(rect_off, lonely)
 			rect_rounds <- rect_rounds + 1L
@@ -1711,10 +1718,7 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	if (nrow(ann) < 2) {
 		ann <- .attach_symbol_time_tables(ann, NULL, anchor_char_set)
 		ann$fragments <- lapply(seq_len(nrow(ann)), function(i) {
-			data.frame(startsec = ann$startsec[i], endsec = ann$endsec[i],
-			           content = ann$content[i], sep_before = "",
-			           seam_blank = FALSE,
-			           stringsAsFactors = FALSE)
+			.fragment_of_row(ann, i)
 		})
 		attr(ann, "main_fragment_starts") <- main_fragment_starts
 		return(ann)
@@ -1724,10 +1728,7 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	# boundary within 0.08 s still denotes the same point (user comments
 	# 207_021 K0/K2, 2026-08-17); the verbal seam stays strict.
 	fragment_rows <- lapply(seq_len(nrow(ann)), function(i) {
-		data.frame(startsec = ann$startsec[i], endsec = ann$endsec[i],
-		           content = ann$content[i], sep_before = "",
-			           seam_blank = FALSE,
-		           stringsAsFactors = FALSE)
+		.fragment_of_row(ann, i)
 	})
 	keep <- rep(TRUE, nrow(ann))
 	last_of_tier <- list()
@@ -2176,10 +2177,7 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	tables <- vector("list", nrow(ann))
 	for (r in seq_len(nrow(ann))) {
 		fragments <- if (is.null(fragment_rows)) {
-			data.frame(startsec = ann$startsec[r], endsec = ann$endsec[r],
-			           content = ann$content[r], sep_before = "",
-			           seam_blank = FALSE,
-			           stringsAsFactors = FALSE)
+			.fragment_of_row(ann, r)
 		} else {
 			fragment_rows[[r]]
 		}
@@ -2771,7 +2769,8 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 				if (rectangle && identical(ends[utterance], line) &&
 				    !paste(main_row, utterance, sep = ":") %in% rect_off) {
 					width <- edges$right[utterance] - col + 1L
-					need <- .plain_rect_width(text, rect_rows)
+					asked <- .rect_sign_lines(utterances)[utterance]
+					need <- .plain_rect_width(text, if (!is.na(asked) && asked >= 2L) asked else rect_rows)
 					follow <- edges$next_utterance[utterance]
 					# one row with up to 8 blanks before two rows, as without the rectangle
 					# (402_009 line 13: "that('s" / "it)" cost a line that 5 blanks spare)
@@ -3036,7 +3035,17 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 		}
 		col <- max(col, own_pad + 1L)
 		open_target <- target
-		placed <- .plain_rect_part(text, col, edges$right[utterance], bounded, limit, own_pad)
+		right <- edges$right[utterance]
+		asked <- .rect_sign_lines(utterances)[utterance]
+		forced <- bounded && !is.na(asked) && asked >= 2L
+		# With a sign the rectangle of the last utterance of a line ends with
+		# the utterance, not at the width; wider only where its rows need it.
+		if (forced && is.na(edges$next_utterance[utterance])) {
+			right <- min(limit, max(.utterance_end_col(cache_lines, utterances, utterance, target, pad_main, col),
+			                        col + .plain_rect_width(text, asked) - 1L))
+		}
+		placed <- .plain_rect_part(text, col, right, bounded, limit, own_pad,
+		                           first_words = if (forced && !is.null(parts$rect_word)) parts$rect_word[f] else 0L)
 		key <- as.character(target)
 		rows <- grid[[key]]
 		if (is.null(rows)) {
@@ -3062,15 +3071,98 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 	list(lines = lines, targets = targets)
 }
 
+# The fragment a row starts with: its times, its text and what a rectangle
+# sign typed in it asks for (.rectangle_sign_asked()).
+.fragment_of_row <- function(ann, i) {
+	data.frame(startsec = ann$startsec[i], endsec = ann$endsec[i],
+	           content = ann$content[i], sep_before = "",
+	           seam_blank = FALSE,
+	           rect_lines = if (is.null(ann$rect_sign_lines)) NA_integer_ else ann$rect_sign_lines[i],
+	           rect_word = if (is.null(ann$rect_sign_word)) 0L else ann$rect_sign_word[i],
+	           stringsAsFactors = FALSE)
+}
+
+# A rectangle sign counts for its whole utterance (user 14.12.2026): typed in
+# a gloss or a translation it is noted at the utterance of the verbal row too,
+# so every joined row below the utterance follows it.
+.rect_sign_to_utterances <- function(ann, ref_main) {
+	if (is.null(ann$fragments)) return(ann)
+	for (j in which(!ann$is_main & ann$join %in% TRUE & !is.na(ref_main))) {
+		parts <- ann$fragments[[j]]
+		if (!is.data.frame(parts) || is.null(parts$rect_lines) || all(is.na(parts$rect_lines))) next
+		utterances <- ann$fragments[[ref_main[j]]]
+		if (!is.data.frame(utterances) || is.null(utterances$rect_lines)) next
+		for (f in which(!is.na(parts$rect_lines))) {
+			utterance <- max(c(1L, which(utterances$startsec <= parts$startsec[f] + 0.01)))
+			if (is.na(utterances$rect_lines[utterance])) utterances$rect_lines[utterance] <- parts$rect_lines[f]
+		}
+		ann$fragments[[ref_main[j]]] <- utterances
+	}
+	ann
+}
+
+# Rows a sign asks for, for every utterance of a verbal row: NA without a
+# sign, 0 = no rectangle.
+.rect_sign_lines <- function(utterances) {
+	if (is.null(utterances$rect_lines)) rep(NA_integer_, nrow(utterances)) else utterances$rect_lines
+}
+
+# "main row:utterance" of the utterances whose sign forbids the rectangle
+# (`forced` FALSE) or asks for it.
+.rect_sign_keys <- function(ann, forced) {
+	if (is.null(ann$fragments)) return(character(0))
+	unlist(lapply(which(ann$is_main %in% TRUE), function(row) {
+		utterances <- ann$fragments[[row]]
+		if (!is.data.frame(utterances)) return(character(0))
+		lines <- .rect_sign_lines(utterances)
+		hit <- which(!is.na(lines) & (lines >= 2L) == forced)
+		if (length(hit) > 0L) paste(row, hit, sep = ":") else character(0)
+	}), use.names = FALSE)
+}
+
+# The guard takes the rectangle from a whole turn ("main row:*"). In a turn
+# with a rectangle a sign asks for, it is taken from every other utterance
+# instead, so the sign holds and the rest of the turn prints as without it.
+.rect_off_but_forced <- function(rect_off, rect_forced, ann) {
+	rows <- unique(stringr::str_extract(rect_forced, "^[0-9]+"))
+	whole <- rect_off %in% paste0(rows, ":*")
+	if (!any(whole)) return(rect_off)
+	single <- unlist(lapply(stringr::str_extract(rect_off[whole], "^[0-9]+"), function(row) {
+		setdiff(paste(row, seq_len(nrow(ann$fragments[[as.integer(row)]])), sep = ":"), rect_forced)
+	}), use.names = FALSE)
+	c(rect_off[!whole], single)
+}
+
+# Column of the end of an utterance on its printed line: its last letter and
+# the final signs directly behind it.
+.utterance_end_col <- function(lines, utterances, utterance, line, pad, fallback) {
+	found <- .line_talk_positions(lines, pad)
+	last <- cumsum(vapply(.text_graphemes_talk(utterances$content)$talk, sum, integer(1)))[utterance]
+	if (last < 1L || last > nrow(found) || found$line[last] != line) return(fallback)
+	col <- found$col[last]
+	graphemes <- helper_text_graphemes_split(lines[line])
+	while (col < length(graphemes) && stringr::str_detect(graphemes[col + 1L], "^[.,;?!>:)=\\-]$")) col <- col + 1L
+	col
+}
+
 # Place of one joined plain part. `bounded`: its utterance ends on the line
 # where it begins, so the part is a rectangle from its column up to `right`
 # (more rows than wanted where apply_plain_room() could not widen it).
 # Otherwise the rule of today: it runs on to the width in its column, moved
 # to the left near the right edge.
-.plain_rect_part <- function(text, col, right, bounded, limit, own_pad) {
-	longest <- max(nchar(strsplit(text, " ", fixed = TRUE)[[1]]))
+.plain_rect_part <- function(text, col, right, bounded, limit, own_pad, first_words = 0L) {
+	words <- strsplit(text, " ", fixed = TRUE)[[1]]
+	longest <- max(nchar(words))
 	if (isTRUE(bounded) && !is.na(right)) {
 		width <- max(right - col + 1L, longest)
+		# a sign typed inside the text: the first row ends there
+		if (first_words > 0L && first_words < length(words)) {
+			head <- paste(words[seq_len(first_words)], collapse = " ")
+			width <- max(width, nchar(head))
+			if (col + width - 1L > limit) col <- max(own_pad + 1L, limit - width + 1L)
+			return(list(col = col, chunks = c(.plain_part_chunks(head, width),
+			                                  .plain_part_chunks(paste(words[-seq_len(first_words)], collapse = " "), width))))
+		}
 		if (col + width - 1L > limit) col <- max(own_pad + 1L, limit - width + 1L)
 		return(list(col = col, chunks = .plain_part_chunks(text, width)))
 	}
@@ -9291,6 +9383,8 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 	# symbol segments once the anchor characters are final.
 	rectangle_char <- getOption("act.layout.rectangle.char", "\u25ad")
 	ann$rect_marks <- rep(list(NULL), nrow(ann))
+	ann$rect_sign_lines <- rep(NA_integer_, nrow(ann))
+	ann$rect_sign_word <- rep(0L, nrow(ann))
 	if (nzchar(rectangle_char)) {
 		has_marker <- stringr::str_detect(ann$content_render,
 			stringr::fixed(rectangle_char))
@@ -9300,6 +9394,9 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 				rectangle_char)
 			ann$content_render[i] <- stripped$content
 			ann$rect_marks[[i]] <- stripped$marks
+			asked <- .rectangle_sign_asked(stripped$content, stripped$marks)
+			ann$rect_sign_lines[i] <- asked$lines
+			ann$rect_sign_word[i] <- asked$word
 		}
 	}
 
@@ -9446,6 +9543,8 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 		join          = ann$format.join,
 		join_separator = ann$format.join.separator,
 		plain_rectangle = ann$format.rectangle,
+		rect_sign_lines = ann$rect_sign_lines,
+		rect_sign_word = ann$rect_sign_word,
 		show          = ann$format.show,
 		space_after   = ann$format.insert.space.after,
 		style         = ann$format.style,
@@ -10213,6 +10312,12 @@ build_alignment_report <- function(result, plan, transcript_name,
 			}
 			marks_index <- c(marks_index, kept_count + 1L)
 			marks_lines <- c(marks_lines, digits)
+			# a sign typed between two blanks leaves one ("with  def" in a gloss)
+			if (g_idx > 1L && graphemes[g_idx - 1L] == " " && digit_end < length(graphemes) &&
+			    graphemes[digit_end + 1L] == " ") {
+				digit_end <- digit_end + 1L
+				keep[digit_end] <- FALSE
+			}
 			g_idx <- digit_end + 1L
 		} else {
 			kept_count <- kept_count + 1L
@@ -10221,6 +10326,22 @@ build_alignment_report <- function(result, plan, transcript_name,
 	}
 	list(content = paste(graphemes[keep], collapse = ""),
 	     marks = data.frame(index = marks_index, max_lines = marks_lines))
+}
+
+# What the first rectangle sign of a verbal, gloss or translation annotation
+# asks for (user 14.12.2026): `lines` 0 = no rectangle for the utterance (sign
+# with 0 or 1), else the most rows of its rectangle (the number, without one
+# RECTANGLE_SIGN_LINES); `word` = the words in front of a sign typed inside
+# the text, where the first row ends (0: at the start or the end).
+.rectangle_sign_asked <- function(content, marks) {
+	lines <- marks$max_lines[1]
+	lines <- if (is.na(lines)) RECTANGLE_SIGN_LINES else if (lines <= 1L) 0L else as.integer(lines)
+	count <- function(text) {
+		text <- stringr::str_squish(text)
+		if (nzchar(text)) length(strsplit(text, " ", fixed = TRUE)[[1]]) else 0L
+	}
+	before <- count(stringr::str_sub(content, 1L, marks$index[1] - 1L))
+	list(lines = lines, word = if (before > 0L && before < count(content)) before else 0L)
 }
 
 .resolve_rectangle_marks <- function(text, marks, align_chars, option_cap) {

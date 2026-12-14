@@ -201,7 +201,7 @@
 	act.layout.rectangle.char = list(
 		value       = "\u25ad",
 		group       = "layout",
-		description = "Character in layer annotation content that controls the rectangle layout of its symbol segment: alone it forces the rectangle, a directly following number caps its line count, 1 forbids it; the character and its number are not printed (corpus convention - do not change mid-project)"
+		description = "Character in annotation content that controls a rectangle layout; the character and its number are not printed. In a layer annotation it acts on its symbol segment: alone it forces the rectangle, a directly following number caps its line count, 1 forbids it. In a verbal, gloss or translation annotation it acts on the whole utterance: alone, the joined rows below the utterance (glosses, translations) stay within its width in at most three rows; a number of 2 or more is the most rows; 0 or 1 forbids the rectangle; typed inside a gloss or a translation it also marks where the first row ends (corpus convention - do not change mid-project)"
 	),
 	act.layout.rectangle.max.lines = list(
 		value       = 1L,
