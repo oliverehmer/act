@@ -44,6 +44,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	runs <- list()
 	rect_off <- character(0)
 	repeat {
+		span <- if (identical(layout_mode, "mondada")) list(c(0, 47), c(47, 76), c(76, 95))[[length(runs) + 1L]] else c(0, 95)
+		.layout_progress_span(span[1], span[2])
 		runs[[length(runs) + 1L]] <- .align_and_render_once(
 			ann, text_body_width, arrow_mode = arrow_mode, verbal_align = verbal_align,
 			layout_mode = layout_mode, symbol_merge = symbol_merge,
@@ -88,6 +90,64 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		if (all(turns %in% worse)) return(runs[[2]])
 		rect_off <- c(attr(runs[[1]], "rect_off"), paste0(worse, ":*"))
 	}
+}
+
+# Progress of one print for the display of a caller (.progress_callback_call):
+# "Layout", 0 to 100, never backwards. The runs of a print share the bar: gat
+# takes one run, Mondada up to three, and whether a further run follows is known
+# only after the one before, so a run that is skipped lets the bar jump ahead
+# (measured 14.12.2026: 15 / 7 / 3 of 25 Mondada prints took 1 / 2 / 3 runs).
+# The console bars and the state of a bar that a caller runs around the print
+# (helper_progress_set) are left alone. Without a callback nothing is counted.
+.layout_progress_start <- function() {
+	if (!exists("act.environment", mode = "environment")) return(invisible(NULL))
+	act.environment$layout_progress <- if (is.function(act.environment$progress_callback)) list(from = 0, to = 0, at = -1L, sweeps = 0L) else NULL
+	.layout_progress_at(0)
+}
+
+.layout_progress_span <- function(from, to) {
+	if (!exists("act.environment", mode = "environment") || !is.list(act.environment$layout_progress)) return(invisible(NULL))
+	act.environment$layout_progress$from <- from
+	act.environment$layout_progress$to <- to
+	act.environment$layout_progress$sweeps <- 0L
+	invisible(NULL)
+}
+
+# `share`: how much of the current span is done (0 to 1)
+.layout_progress_at <- function(share) {
+	if (!exists("act.environment", mode = "environment")) return(invisible(NULL))
+	state <- act.environment$layout_progress
+	if (!is.list(state)) return(invisible(NULL))
+	at <- as.integer(floor(state$from + min(1, max(0, share)) * (state$to - state$from)))
+	if (at <= state$at) return(invisible(NULL))
+	act.environment$layout_progress$at <- at
+	.progress_callback_call("Layout", at, 100L)
+}
+
+# One sweep over the turns (.render_main_positions). A run takes between 1 and
+# some 300 sweeps (measured 14.12.2026: 1, 14, 67, 325) and nobody knows how
+# many before it ends. So the sweeps fill 80 % of the run along n / (n + 20):
+# the bar moves with every turn, slows down and never has to go back.
+.layout_progress_sweep <- function(done) {
+	if (!exists("act.environment", mode = "environment")) return(invisible(NULL))
+	state <- act.environment$layout_progress
+	if (!is.list(state)) return(invisible(NULL))
+	if (done <= 0) {
+		act.environment$layout_progress$sweeps <- state$sweeps + 1L
+		return(invisible(NULL))
+	}
+	sweeps <- state$sweeps - 1L + min(1, done)
+	.layout_progress_at(0.80 * sweeps / (sweeps + 20))
+}
+
+.layout_progress_end <- function() {
+	.layout_progress_span(0, 100)
+	.layout_progress_at(1)
+}
+
+.layout_progress_clear <- function() {
+	if (exists("act.environment", mode = "environment")) act.environment$layout_progress <- NULL
+	invisible(NULL)
 }
 
 .align_and_render_once <- function(ann, text_body_width, arrow_mode = "stem",
@@ -540,7 +600,10 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	}
 	process_order <- order(process_key, !ann$is_main, row_index)
 
+	rows_done <- 0L
 	render_row <- function(i) {
+		rows_done <<- rows_done + 1L
+		.layout_progress_at(0.80 + 0.20 * rows_done / nrow(ann))
 		text_indent <- 0L
 		if (!is.null(ann$indent_mode) && !is.na(ann$indent_mode[i]) &&
 		    identical(ann$indent_mode[i], "text")) {
@@ -755,11 +818,13 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
                                    main_fragment_starts, arrow_mode,
                                    all_anchor_chars) {
 	cache <- vector("list", nrow(ann))
+	.layout_progress_sweep(0)
 	for (i in which(ann$is_main)) {
 		cache[[i]] <- .render_main_row(ann, i, cache, pairs, text_body_width,
 		                               ref_main, mm_matches, merge_map,
 		                               main_fragment_starts, arrow_mode,
 		                               all_anchor_chars)
+		.layout_progress_sweep(sum(ann$is_main[seq_len(i)]) / sum(ann$is_main))
 	}
 	cache
 }
@@ -10808,6 +10873,8 @@ helper_layout_render <- function(t,
 		                                arrow_startsec = insertArrowStartsec,
 		                                arrow_endsec = insertArrowEndsec,
 		                                arrow_tier = insertArrowTierName)
+		.layout_progress_start()
+		on.exit(.layout_progress_clear(), add = TRUE)
 		result <- align_and_render(prep$engine_ann, prep$engine_width,
 		                           arrow_mode = prep$arrow_mode,
 		                           verbal_align = isTRUE(l[["brackets.align"]]),
@@ -10820,6 +10887,8 @@ helper_layout_render <- function(t,
 		                           layer_order = layerOrder,
 		                           layer_rows = advanced$layer.rows)
 		attr(result, "acronym_same") <- prep$acronym_same
+		.layout_progress_span(95, 100)
+		.layout_progress_at(0)
 		plan <- interleave_layer_lines(result, advanced$max.span.blocks,
 		                               text_width = prep$engine_width,
 		                               embed_overlaps = identical(layout_mode, "mondada"),
@@ -10837,6 +10906,7 @@ helper_layout_render <- function(t,
 		}
 		plan <- .layout_arrow_apply(plan, result, prep$arrow_field, insertArrowStartsec,
 		                            insertArrowEndsec, insertArrowTierName)
+		.layout_progress_end()
 		list(prep = prep, result = result, plan = plan)
 	}
 	out <- run(0L)
