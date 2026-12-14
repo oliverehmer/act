@@ -46,6 +46,8 @@ The .eaf file will be written to the file specified in \code{pathOutput}.
 If \code{pathOutput} is left empty, the function will return the contents of the .eaf itself.
 
 Point tiers become interval tiers: each point lasts until the next point, the last one until the end of the transcript.
+
+The length of the transcript is written as a last time slot that no annotation uses, so that 'ELAN' shows the whole recording.
 }
 \examples{
 library(act)

@@ -550,6 +550,11 @@ import_eaf <- function(filePath=NULL,
 		tiers$tierName     	   <- .xml_decode(tiers$tierName)
 	}
 	
+	# a time slot after the last annotation is the length of the recording (export_eaf() writes it)
+	slot_end <- suppressWarnings(max(c(-Inf, timeslots$value), na.rm = TRUE))
+	ann_end <- if (nrow(ann) > 0 && "endsec" %in% colnames(ann)) suppressWarnings(max(c(0, as.double(ann$endsec)), na.rm = TRUE)) else 0
+	if (is.finite(slot_end) && slot_end > ann_end) t@length.sec <- slot_end
+	
 	#=== assign other values to object
 	#annotations
 	# a file with tiers and no annotation: the table keeps its columns (like

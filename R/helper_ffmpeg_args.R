@@ -677,6 +677,10 @@ helper_ffmpeg_input_flags <- function(filePath) {
                              inputVariable = NULL) {
 	os <- match.arg(os)
 	if (os == "win") args <- .ffmpeg_args_software(args)
+	# a script runs in a terminal: -loglevel error of the builder hides the progress line too, and a slow
+	# clip looks like a hang (measured 14.12.2026, ffmpeg 9.1); the R run keeps it quiet
+	at <- match("-loglevel", args)
+	if (!is.na(at) && !"-stats" %in% args) args <- append(args, "-stats", after = at + 1L)
 	if (is.null(executable) || !nzchar(executable)) executable <- "ffmpeg"
 	q <- .cutlist_quote(args, os)
 	if (!is.null(inputVariable))

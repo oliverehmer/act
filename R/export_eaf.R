@@ -7,6 +7,8 @@
 #'
 #' Point tiers become interval tiers: each point lasts until the next point, the last one until the end of the transcript.
 #'
+#' The length of the transcript is written as a last time slot that no annotation uses, so that 'ELAN' shows the whole recording.
+#'
 #' @param t Transcript object; transcript to be exported.
 #' @param pathOutput Character string; path where .eaf file will be saved.
 #' @param filterTierNames Vector of character strings; names of tiers to be included. If left unspecified, all tiers will be exported.
@@ -126,6 +128,9 @@ export_eaf <- function(t,
 	#<PROPERTY NAME="lastUsedAnnotationId">21</PROPERTY>
 	myEAF <- append(myEAF, "    </HEADER>")
 	
+	# the length of the recording as a time slot of its own: without it ELAN ends the time axis at the last
+	# annotation; ELAN 7.2 keeps an unreferenced slot and takes it as the latest time (measured 14.12.2026)
+	end_ms <- if (length(t@length.sec) == 1 && !is.na(t@length.sec) && is.finite(t@length.sec)) as.integer(round(round(t@length.sec, 3)*1000)) else NA_integer_
 	if (nrow(ann)>0) {
 		#--- generate time order
 		ann$annotationID <- paste("a",1:nrow(ann),sep="")
@@ -137,9 +142,15 @@ export_eaf <- function(t,
 		myEAF <- append(myEAF,         "    <TIME_ORDER>")
 		myEAF <- append(myEAF, sprintf("        <TIME_SLOT TIME_SLOT_ID=\"%s\" TIME_VALUE=\"%s\"/>", ann$TIME_SLOT_REF1, ann$startsec))
 		myEAF <- append(myEAF, sprintf("        <TIME_SLOT TIME_SLOT_ID=\"%s\" TIME_VALUE=\"%s\"/>", ann$TIME_SLOT_REF2, ann$endsec))
+		if (!is.na(end_ms) && end_ms > max(ann$startsec, ann$endsec)) {
+			myEAF <- append(myEAF, sprintf("        <TIME_SLOT TIME_SLOT_ID=\"ts%d\" TIME_VALUE=\"%d\"/>", nrow(ann)*2L+1L, end_ms))
+		}
 		myEAF <- append(myEAF,         "    </TIME_ORDER>")
 	} else {
 		myEAF <- append(myEAF,         "    <TIME_ORDER>")
+		if (!is.na(end_ms) && end_ms > 0L) {
+			myEAF <- append(myEAF, sprintf("        <TIME_SLOT TIME_SLOT_ID=\"ts1\" TIME_VALUE=\"%d\"/>", end_ms))
+		}
 		myEAF <- append(myEAF,         "    </TIME_ORDER>")
 	}
 	
