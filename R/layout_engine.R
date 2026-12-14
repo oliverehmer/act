@@ -3461,13 +3461,94 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 	       strrep(" ", after[1] - 1L - pad), body)
 }
 
+# The rest line of a description whose closing mark stands on the same verbal line
+# as its opening mark, moved to the right: under the first letter of the description
+# and filled up to the closing mark, or, when it does not fit there, ending at the
+# closing mark (user 14.12.2026). Returns the lines and where each rest went; NULL
+# when no line moves.
+.rest_under_start <- function(lines, positions, specs, pad, hang, stay) {
+	if (length(lines) < 2L) return(NULL)
+	talk <- "^[\\p{L}\\p{N}]$"
+	moves <- list()
+	for (li in 2:length(lines)) {
+		if (li %in% hang || li %in% stay) next
+		up <- positions[positions$line == li - 1L, , drop = FALSE]
+		here <- positions[positions$line == li, , drop = FALSE]
+		if (nrow(up) == 0L || nrow(here) == 0L) next
+		open <- up[which.max(up$col), , drop = FALSE]
+		close <- here[which.min(here$col), , drop = FALSE]
+		spec_open <- specs[specs$char == open$char & specs$occurrence == open$occurrence, , drop = FALSE]
+		spec_close <- specs[specs$char == close$char & specs$occurrence == close$occurrence, , drop = FALSE]
+		if (nrow(spec_open) == 0L || nrow(spec_close) == 0L) next
+		if (spec_open$source_row[1] != spec_close$source_row[1] ||
+		    spec_open$target_line[1] != spec_close$target_line[1]) next
+		up_g <- helper_text_graphemes_split(lines[li - 1L])
+		rest_g <- helper_text_graphemes_split(lines[li])
+		if (open$col >= length(up_g) || !stringr::str_detect(up_g[open$col + 1L], talk)) next
+		if (close$col <= pad + 1L) next
+		segment <- rest_g[(pad + 1L):(close$col - 1L)]
+		fill_char <- "-"
+		body <- segment
+		last <- segment[length(segment)]
+		if (last %in% c("-", ".", ",")) {
+			fill_char <- last
+			body <- segment[seq_len(max(c(0L, which(segment != last))))]
+		}
+		if (length(body) == 0L || !stringr::str_detect(body[1], talk)) next
+		start <- open$col + 1L
+		fill <- close$col - start - length(body)
+		if (fill < 0L) {
+			start <- close$col - length(body)
+			fill <- 0L
+			if (start <= pad) next
+		}
+		moved <- paste(c(rest_g[seq_len(pad)], rep(" ", start - 1L - pad), body,
+		                 rep(fill_char, fill), rest_g[close$col:length(rest_g)]), collapse = "")
+		if (identical(moved, lines[li])) next
+		lines[li] <- moved
+		moves[[length(moves) + 1L]] <- data.frame(li = li, start = start,
+			open = open$col, close = close$col)
+	}
+	if (length(moves) == 0L) return(NULL)
+	list(lines = lines, moves = do.call(rbind, moves))
+}
+
+# The moved rests of the packed plan that stand above or below another annotation
+# (user 14.12.2026: two annotations must not overlap in the two lines): a description
+# follows the closing mark on the rest line, or the columns above the rest, left of
+# its opening mark, hold more than blanks and the dots of the preparation. Marks
+# directly in front of the opening mark open with it.
+.rest_moved_overlaps <- function(plan, moves, anchor_chars) {
+	talk <- "^[\\p{L}\\p{N}]$"
+	overlaps <- rep(FALSE, nrow(moves))
+	for (m in seq_len(nrow(moves))) {
+		at <- which(plan$moved == m)
+		if (length(at) != 1L || at < 2L) { overlaps[m] <- TRUE; next }
+		rest_g <- helper_text_graphemes_split(plan$line[at])
+		up_g <- helper_text_graphemes_split(plan$line[at - 1L])
+		if (any(stringr::str_detect(rest_g[seq_along(rest_g) > moves$close[m]], talk))) {
+			overlaps[m] <- TRUE
+			next
+		}
+		if (moves$start[m] > moves$open[m]) next
+		open_from <- moves$open[m]
+		while (open_from > 1L && up_g[open_from - 1L] %in% anchor_chars) open_from <- open_from - 1L
+		above <- up_g[seq_along(up_g) >= moves$start[m] & seq_along(up_g) < open_from]
+		overlaps[m] <- length(up_g) < moves$open[m] || any(!above %in% c(" ", "."))
+	}
+	overlaps
+}
+
 interleave_layer_lines <- function(result, max_span_blocks = Inf,
                                    text_width = Inf, embed_overlaps = FALSE,
                                    label_mode = "mondada",
                                    layer_order = NULL,
                                    wrap_marker = "mondada",
                                    layer_at_fragment_end = FALSE,
-                                   layer_rows = "person") {
+                                   layer_rows = "person",
+                                   rest_stay = data.frame(row = integer(0), li = integer(0))) {
+	result_given <- result
+	rest_moves <- list()
 	mm_chars <- unique(unlist(
 		lapply(result$align_chars[!is.na(result$align_chars)],
 		       function(x) strsplit(x, "")[[1]])))
@@ -3499,6 +3580,16 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 		               !is.na(specs$source_row), , drop = FALSE]
 		if (nrow(specs) == 0) next
 		positions <- extract_anchor_positions(lines_r, anchor_chars)
+		rest <- .rest_under_start(lines_r, positions, specs, nchar(result$prefix_cont[r]),
+			if (!is.null(result$hang_lines)) result$hang_lines[[r]] else integer(0),
+			rest_stay$li[rest_stay$row == r])
+		if (!is.null(rest)) {
+			lines_r <- rest$lines
+			result$rendered_lines[[r]] <- lines_r
+			positions <- extract_anchor_positions(lines_r, anchor_chars)
+			rest_moves[[length(rest_moves) + 1L]] <- cbind(row = r, rest$moves,
+				text = lines_r[rest$moves$li])
+		}
 		source <- rep(NA_integer_, length(lines_r))
 		main_line <- rep(NA_integer_, length(lines_r))
 		anchor_col <- rep(NA_integer_, length(lines_r))
@@ -4056,8 +4147,29 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 		return(data.frame(row = integer(0), line = character(0),
 		                  group = integer(0)))
 	}
-	plan <- .pack_disjoint_layer_lines(do.call(rbind, out), result,
-	                                   anchor_chars)
+	plan <- do.call(rbind, out)
+	rest_moves <- if (length(rest_moves)) do.call(rbind, rest_moves) else NULL
+	if (!is.null(rest_moves)) {
+		# the label of a row differs from line to line, what follows it does not
+		beyond_label <- function(rows, lines) {
+			paste(rows, stringr::str_sub(lines, nchar(result$prefix_cont[rows]) + 1L))
+		}
+		plan$moved <- match(beyond_label(plan$row, plan$line),
+		                    beyond_label(rest_moves$row, rest_moves$text))
+	}
+	plan <- .pack_disjoint_layer_lines(plan, result, anchor_chars)
+	if (!is.null(rest_moves)) {
+		overlaps <- .rest_moved_overlaps(plan, rest_moves, anchor_chars)
+		# a rest that would overlap stays where it was: the lines are laid out again
+		# without it, because the packing of the block depends on where it stands
+		if (any(overlaps)) {
+			return(interleave_layer_lines(result_given, max_span_blocks, text_width,
+				embed_overlaps, label_mode, layer_order, wrap_marker,
+				layer_at_fragment_end, layer_rows,
+				rbind(rest_stay, rest_moves[overlaps, c("row", "li")])))
+		}
+		plan$moved <- NULL
+	}
 	.dedupe_tier_labels(plan, result)
 }
 
@@ -4229,6 +4341,7 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 		}
 		if (!is.null(combo)) {
 			plan$line[previous] <- combo
+			if (!is.null(plan$moved) && is.na(plan$moved[previous])) plan$moved[previous] <- plan$moved[i]
 			keep[i] <- FALSE
 		} else {
 			previous <- i
