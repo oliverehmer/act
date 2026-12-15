@@ -341,12 +341,18 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			vapply(ann$fragments, function(x) if (is.data.frame(x)) nrow(x) else 0L, integer(1))
 		}
 		passes <- 12L + 3L * max(c(0L, utterance_counts[ann$is_main %in% TRUE]))
+		# two steps can undo each other for ever (203_047: a run break set, then
+		# dropped as a break behind a lone word, 73 of 99 passes, 27 of 44 s,
+		# measured 2026-12-15): a change back to a version already seen is not
+		# made, so the print does not depend on the cap being odd or even
+		seen_versions <- paste(ann$text, collapse = "\r")
 		for (pass in seq_len(passes)) {
 			measured <- .render_main_positions(ann, pairs, text_body_width,
 			                                   ref_main, mm_matches, merge_map,
 			                                   main_fragment_starts, arrow_mode,
 			                                   all_anchor_chars)
 			text_before <- ann$text
+			ann_before <- ann
 			if (plain_rows) {
 				ann <- apply_plain_room(ann, measured, ref_main, text_body_width,
 				                        mm_matches = mm_matches, merge_map = merge_map,
@@ -367,6 +373,12 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 					})
 			}
 			if (identical(ann$text, text_before)) break
+			version <- paste(ann$text, collapse = "\r")
+			if (version %in% seen_versions) {
+				ann <- ann_before
+				break
+			}
+			seen_versions <- c(seen_versions, version)
 			preliminary <- NULL
 		}
 		if (is.null(preliminary) && nrow(mm_matches) > 0) {
