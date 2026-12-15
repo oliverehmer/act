@@ -2549,6 +2549,10 @@ apply_indent_alignment <- function(ann, report, anchor_chars,
 			# a line holding nothing but marks (one or several, e.g. "†♦")
 			if (length(body_g) == 0L || length(body_g) > 3L ||
 			    !all(body_g %in% anchor_chars)) next
+			# behind the rest of a description the mark closes what stands right
+			# above it: no fill in front, and the verbal line keeps its column
+			# (user 2026-12-13, 402_009 gat line 14)
+			if ((line_index - 1L) %in% ann$hang_lines[[row]]) next
 			hit <- positions[positions$line == line_index &
 			                 positions$char == body_g[1], , drop = FALSE]
 			if (nrow(hit) == 0) next
