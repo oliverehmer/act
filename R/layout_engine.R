@@ -4940,6 +4940,21 @@ tokenize_content <- function(text) {
 			graphemes = graphemes[idx]
 		)
 	}
+	# A closing overlap bracket never begins a line (user 15.12.2026: "]" of
+	# "R[AL?   ]", widened to its partner, stood at the start of the next
+	# line in 208_032): the blanks in front of it are no break point.
+	joined <- list()
+	for (token in tokens) {
+		n <- length(joined)
+		if (identical(token$type, "word") && identical(token$graphemes[1], "]") && n >= 2L &&
+		    identical(joined[[n]]$type, "space") && identical(joined[[n - 1L]]$type, "word")) {
+			joined[[n - 1L]]$graphemes <- c(joined[[n - 1L]]$graphemes, joined[[n]]$graphemes, token$graphemes)
+			joined[[n]] <- NULL
+		} else {
+			joined[[n + 1L]] <- token
+		}
+	}
+	tokens <- joined
 	# GAT latching "=" is a legal break point: the line may end on "=" and
 	# the next one starts with the matching "=" (user rule 2026-08-14).
 	# The "=" stays with the left part, so no space appears at the break.
