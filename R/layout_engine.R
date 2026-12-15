@@ -8534,7 +8534,11 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 					open_row = match_a$main_row[1],
 					open_char = match_a$char[1],
 					open_occurrence = occurrence_a_open,
-					description = NA_character_, layer_prefix = NA_integer_,
+					description = paste(helper_text_graphemes_split(ann$text[i])[seq.int(
+						layer_positions$index[k] + 1L,
+						length.out = layer_positions$index[k + 1L] -
+							layer_positions$index[k] - 1L)], collapse = ""),
+					layer_prefix = NA_integer_,
 					stringsAsFactors = FALSE)
 				next
 			}
@@ -8590,13 +8594,13 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 	spans <- spans[keep_max, , drop = FALSE]
 
 	# ---- phase 2: widen or shrink each span on the main row ----
+	text_before <- ann$text
 	for (sp in seq_len(nrow(spans))) {
 		main_row <- spans$main_row[sp]
-		# A row that never wraps stays compact: widening would inflate the
-		# single line far beyond the transcript width. Its descriptions
-		# wrap below their anchors instead (user comment 205_005 GAT K1,
-		# 2026-08-17).
-		if (!isTRUE(ann$wrap[main_row])) next
+		# A row that never wraps (a GAT line of pauses) is widened like any
+		# other, so its marks stand above their counterparts (user
+		# 2026-12-15) - but only inside the width, see the end of the loop
+		if (!isTRUE(ann$wrap[main_row]) && !is.finite(text_body_width)) next
 		char_vector <- strsplit(spans$char_set[sp], "")[[1]]
 		if (isTRUE(spans$lead[sp])) {
 			# Only while the mark stays on the first printed line: pushed
@@ -8644,6 +8648,19 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 				if (nrow(hit_open) > 0) {
 					room_opening <- text_body_width - hit_open$col[1]
 					needed_rest <- max(0L, needed_rest - room_opening)
+					# The opening row breaks between words and keeps two columns
+					# for its arrow: with the rest counted in characters the
+					# closing mark came to stand inside the rest, which then took
+					# a row of its own (205_005 GAT line 58, user 2026-12-15).
+					pieces <- if (is.na(spans$description[sp])) character(0) else
+						.plain_part_chunks(stringr::str_squish(spans$description[sp]),
+						                   room_opening - 2L)
+					# not for a mark that begins its row: the rest stays in the block
+					# where it begins and the verbal line keeps its column (rule A)
+					ahead <- helper_text_graphemes_split(ann$text[main_row])[seq_len(b$index[1] - 1L)]
+					if (length(pieces) == 2L && !all(ahead %in% c(all_anchor_chars, " "))) {
+						needed_rest <- max(needed_rest, nchar(pieces[2]) + 1L)
+					}
 				}
 			}
 			target_index <- min(needed_rest,
@@ -8843,6 +8860,14 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 		graphemes <- append(graphemes, rep(insert_char, needed - available),
 		                    after = insert_at)
 		ann$text[main_row] <- paste(graphemes, collapse = "")
+	}
+	# A row that never wraps would run far past the width with the blanks
+	# (205_005 GAT line 55: 145 columns, measured 2026-12-15): it stays as it was.
+	fixed_rows <- which(!(ann$wrap %in% TRUE) & ann$text != text_before)
+	for (row in fixed_rows) {
+		if (nchar(ann$prefix_first[row]) + nchar(ann$text[row]) > text_body_width) {
+			ann$text[row] <- text_before[row]
+		}
 	}
 	ann
 }
