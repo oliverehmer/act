@@ -200,6 +200,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	flattened <- apply_double_bracket_flattening(ann, pairs)
 	ann <- flattened$ann
 	pairs <- flattened$pairs
+	if (verbal_align) pairs <- rbind(pairs, .comment_bracket_pairs(ann, pairs))
 
 	ref_main <- resolve_reference_main(ann)
 	ann <- .rect_sign_to_utterances(ann, ref_main)
@@ -4178,7 +4179,10 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 		                 layer_order, layer_rows)
 	}
 
-	emit_group <- function(main_row, group_rows, out_group) {
+	# `only`: the printed lines of the row to put out now (a follower whose
+	# lines answer brackets on different lines of its parent)
+	resumed <- list()
+	emit_group <- function(main_row, group_rows, out_group, only = NULL) {
 		main_lines <- result$rendered_lines[[main_row]]
 		n_main <- length(main_lines)
 		block_rows <- order_block_rows(union(group_rows, rows_for_main(main_row)),
@@ -4397,15 +4401,33 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 			}
 		}
 		child_segs <- seg_children[[as.character(main_row)]]
-		child_line <- integer(0)
+		child_line <- list()
 		if (length(child_segs) > 0) {
 			positions <- extract_anchor_positions(main_lines, "[")
-			child_line <- vapply(child_segs, function(s) {
-				occ <- child_occurrence[[as.character(segments[[s]]$main)]]
-				hit <- positions[positions$char == "[" &
-				                 positions$occurrence == occ, , drop = FALSE]
-				if (nrow(hit) > 0) hit$line[1] else n_main
-			}, integer(1))
+			line_of <- function(found, occ) {
+				hit <- found[found$char == "[" & found$occurrence == occ, , drop = FALSE]
+				if (nrow(hit) > 0) hit$line[1] else NA_integer_
+			}
+			# Every printed line of a follower stands below the line of the parent
+			# that carries the partner of its bracket (user 15.12.2026, B1:
+			# "[CLA:]ro." stood above the line with "[JER;]" in 208_005); a line
+			# without a bracket of its own stays with the line before it.
+			child_line <- lapply(child_segs, function(s) {
+				child <- segments[[s]]$main
+				first <- line_of(positions, child_occurrence[[as.character(child)]])
+				if (is.na(first)) first <- n_main
+				at <- rep(NA_integer_, length(result$rendered_lines[[child]]))
+				if (length(at) == 0L) return(at)
+				own <- extract_anchor_positions(result$rendered_lines[[child]], "[")
+				for (p in which(pairs$j_row == child & pairs$i_row == main_row)) {
+					line <- line_of(own, pairs$j_occurrence[p])
+					parent_line <- line_of(positions, pairs$i_occurrence[p])
+					if (!is.na(line) && !is.na(parent_line) && is.na(at[line])) at[line] <- parent_line
+				}
+				if (is.na(at[1])) at[1] <- first
+				for (line in seq_along(at)[-1]) if (is.na(at[line])) at[line] <- at[line - 1L]
+				cummax(at)
+			})
 		}
 		point_buffer <- list()
 		flush_points <- function() {
@@ -4475,11 +4497,16 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 		}
 		for (g in seq_along(block_rows)) {
 			selected <- which(assignments[[g]] == 0L)
-			if (length(selected) > 0) emit_layer_lines(block_rows[g], selected)
+			if (length(selected) > 0 && (is.null(only) || 1L %in% only)) emit_layer_lines(block_rows[g], selected)
 		}
 		main_talk <- .main_lines_have_talk(main_lines,
 			nchar(result$prefix_cont[main_row]), mm_chars)
-		for (k in seq_len(n_main)) {
+		for (k in if (is.null(only)) seq_len(n_main) else only) {
+			# lines of the parent stand between this line and the one before it:
+			# it names its speaker again
+			if (!is.null(only) && k == only[1] && k > 1L) {
+				resumed[[length(resumed) + 1L]] <<- paste(main_row, stringr::str_sub(main_lines[k], nchar(result$prefix_cont[main_row]) + 1L))
+			}
 			emit(main_row, main_lines[k], out_group)
 			for (g in seq_along(block_rows)) {
 				selected <- which(assignments[[g]] == k)
@@ -4497,9 +4524,11 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 				emit_layer_lines(row, selected, talk_above = main_talk[k])
 			}
 			flush_points()
-			for (c_idx in which(child_line == k)) {
+			for (c_idx in seq_along(child_line)) {
+				now <- which(child_line[[c_idx]] == k)
+				if (length(now) == 0L) next
 				child <- segments[[child_segs[c_idx]]]
-				emit_group(child$main, child$rows, out_group)
+				emit_group(child$main, child$rows, out_group, only = now)
 			}
 		}
 	}
@@ -4543,7 +4572,9 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 		}
 		plan$moved <- NULL
 	}
-	.dedupe_tier_labels(plan, result)
+	plan <- .dedupe_tier_labels(plan, result)
+	attr(plan, "resumed") <- unlist(resumed)
+	plan
 }
 
 # The tier label appears ONCE per block for the lines of the speaker of the
@@ -4635,7 +4666,9 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 			line <- plan$line[p]
 			if (is.na(line) || nchar(line) < to) next
 			here <- substr(line, from, to)
-			field <- if (!is.na(target) && p == target) {
+			# a follower that goes on below a line of its parent names its speaker again
+			again <- paste(r, stringr::str_sub(line, pad + 1L)) %in% attr(plan, "resumed")
+			field <- if ((!is.na(target) && p == target) || again) {
 				sigle
 			} else if (identical(here, sigle)) {
 				strrep(" ", nchar(sigle))
@@ -6152,8 +6185,8 @@ compute_anchors <- function(ann, i, rendered_cache, pairs, text_body_width,
 	anchor_rows <- list()
 	warnings <- list()
 
-	# ---- verbal anchors ----
-	if (isTRUE(ann$is_main[i]) && nrow(pairs) > 0) {
+	# ---- verbal anchors (and a bracketed comment row, .comment_bracket_pairs()) ----
+	if (nrow(pairs) > 0 && (isTRUE(ann$is_main[i]) || any(pairs$j_row == i))) {
 		my_pair_ids <- which(pairs$j_row == i)
 		my_pairs <- pairs[my_pair_ids, , drop = FALSE]
 		for (p in seq_len(nrow(my_pairs))) {
@@ -7737,6 +7770,63 @@ compute_bracket_pairs <- function(ann) {
 		}
 	}
 	pairs_collected()
+}
+
+# A row of a comment tier that is one bracketed text ("[((claps))]") stands
+# under the bracket of the verbal line it overlaps (user 15.12.2026, B2): it
+# is paired like a follower, with the free opening bracket of a verbal row
+# nearest to its start, among those whose annotation holds this start.
+.comment_bracket_pairs <- function(ann, pairs) {
+	none <- data.frame(i_row = integer(0), i_occurrence = integer(0),
+	                   j_row = integer(0), j_occurrence = integer(0))
+	rows <- which(!ann$is_main & !is.na(ann$content) &
+	              stringr::str_detect(ann$content, "^\\s*\\[[^\\[\\]]+\\]\\s*$") &
+	              (is.na(ann$align_chars) | !nzchar(ann$align_chars)))
+	if (length(rows) == 0L) return(none)
+	taken <- paste(c(pairs$i_row, pairs$j_row), c(pairs$i_occurrence, pairs$j_occurrence))
+	found <- none
+	for (j in rows) {
+		best <- NULL
+		for (r in which(ann$is_main & !is.na(ann$content) & ann$startsec <= ann$startsec[j] + 0.15 &
+		                ann$endsec >= ann$startsec[j] - 0.15)) {
+			times <- .bracket_open_times(ann, r)
+			if (is.null(times)) next
+			times <- times[!paste(r, times$occurrence) %in% taken &
+			               times$fragment_start <= ann$startsec[j] + 0.15 &
+			               times$fragment_end >= ann$startsec[j] - 0.15, , drop = FALSE]
+			if (nrow(times) == 0L) next
+			distance <- abs(times$time - ann$startsec[j])
+			k <- which.min(distance)
+			if (is.null(best) || distance[k] < best$distance) {
+				best <- list(row = r, occurrence = times$occurrence[k], distance = distance[k])
+			}
+		}
+		if (is.null(best)) next
+		taken <- c(taken, paste(best$row, best$occurrence))
+		found <- rbind(found, data.frame(i_row = best$row, i_occurrence = as.integer(best$occurrence),
+		                                 j_row = j, j_occurrence = 1L))
+	}
+	found
+}
+
+# Time of every opening bracket of a verbal row, as compute_bracket_pairs()
+# reckons it.
+.bracket_open_times <- function(ann, r) {
+	tbl <- if (!is.null(ann$symbol_times_table)) ann$symbol_times_table[[r]] else NULL
+	if (!is.null(tbl)) {
+		tbl <- tbl[tbl$char == "[", , drop = FALSE]
+		if (nrow(tbl) == 0L) return(NULL)
+		tbl <- tbl[order(tbl$occurrence), , drop = FALSE]
+		return(data.frame(occurrence = tbl$occurrence, time = tbl$time,
+		                  fragment_start = tbl$fragment_start, fragment_end = tbl$fragment_end))
+	}
+	graphemes <- helper_text_graphemes_split(ann$content[r])
+	positions <- which(graphemes == "[")
+	if (length(positions) == 0L) return(NULL)
+	duration <- max(ann$endsec[r] - ann$startsec[r], 0)
+	data.frame(occurrence = seq_along(positions),
+	           time = ann$startsec[r] + duration * (positions - 1L) / max(length(graphemes) - 1L, 1L),
+	           fragment_start = ann$startsec[r], fragment_end = ann$endsec[r])
 }
 
 # ======================================================================
