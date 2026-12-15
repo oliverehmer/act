@@ -256,6 +256,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	}
 
 	ann <- apply_bracket_interna_padding(ann, pairs)
+	ann <- apply_bracket_gap_padding(ann, pairs, text_body_width)
 	if (!is.null(symbol_order) && length(mm_anchor_chars) > 0) {
 		ann <- apply_cluster_symbol_order(ann, mm_matches, merge_map,
 		                                  mm_anchor_chars, symbol_order,
@@ -1877,7 +1878,22 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 				turn_break <- any(ann$is_main & ann$tierName != tier &
 				                  ann$startsec > ann$endsec[previous] &
 				                  ann$startsec < ann$startsec[i])
-				join <- !turn_break
+				# An annotation that opens with an overlap bracket answers the talk
+				# it falls into. Where that talk belongs to a turn YOUNGER than the
+				# own one - the other fell into the turn, now the turn overlaps the
+				# other - it keeps a row of its own and so stands below its
+				# counterpart: joined to the own turn, its bracket stood before it
+				# (user 15.12.2026, 208_032 "[<<p> paRA;>]" before "[co la ans]").
+				# Below an OLDER turn the whole row is the follower already and stays
+				# one (206_010 "aCA:- [(luego aca va)]").
+				other_rows <- unlist(last_of_tier[setdiff(names(last_of_tier), tier)])
+				other_rows <- other_rows[ann$is_main[other_rows] %in% TRUE]
+				into_other <- stringr::str_detect(ann$content[i], "^\\s*\\[") &&
+					any(ann$startsec[other_rows] > ann$startsec[previous] + seam_i &
+					    ann$startsec[other_rows] < ann$startsec[i] - seam_i &
+					    ann$endsec[other_rows] > ann$startsec[i] &
+					    !vapply(ann$content[other_rows], is_pause_only, logical(1)))
+				join <- !turn_break && !into_other
 			} else {
 				# A layer row joins across a gap only while it stays inside
 				# one turn: as soon as ANY main annotation starts in the gap,
@@ -4679,6 +4695,64 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 			                       substr(line, to + 1L, nchar(line)))
 		}
 	}
+	.name_speaker_after_other(plan, result, mm_chars)
+}
+
+# A bracket set below its counterpart far to the right and widened to its
+# length ran over the margin ("[SI,              ]", 208_005). It closes at
+# the margin instead: blanks before its "]" go, as many as the line is too
+# long. Not where an annotation mark follows - a layer line hangs on its column.
+.close_brackets_at_margin <- function(plan, result, width) {
+	if (!is.finite(width) || nrow(plan) == 0) return(plan)
+	mm_chars <- unique(unlist(lapply(result$align_chars[!is.na(result$align_chars)],
+	                                 function(x) strsplit(x, "")[[1]])))
+	for (p in which(result$is_main[plan$row] %in% TRUE)) {
+		line <- plan$line[p]
+		if (is.na(line)) next
+		over <- stringr::str_width(line) - (nchar(result$prefix_cont[plan$row[p]]) + width)
+		while (over > 0L) {
+			gaps <- stringr::str_locate_all(line, " {2,}(?=\\])")[[1]]
+			if (nrow(gaps) == 0) break
+			gap <- gaps[nrow(gaps), ]
+			rest <- helper_text_graphemes_split(substr(line, gap[["end"]] + 1L, nchar(line)))
+			if (any(rest %in% mm_chars)) break
+			take <- min(over, gap[["end"]] - gap[["start"]])
+			line <- paste0(substr(line, 1L, gap[["end"]] - take), substr(line, gap[["end"]] + 1L, nchar(line)))
+			over <- over - take
+			if (take == 0L) break
+		}
+		plan$line[p] <- line
+	}
+	plan
+}
+
+# A printed verbal line with talk that stands below talk of someone else names
+# its speaker (user 15.12.2026, 208_032): the turn that goes on below a line of
+# an overlapping speaker read as that speaker's, a line without a sigle being
+# the continuation of the line above. A row whose own sigle was dropped as
+# repeated takes the one its tier shows elsewhere.
+.name_speaker_after_other <- function(plan, result, mm_chars) {
+	shown <- which(!is.na(result$sigle) & nzchar(stringr::str_trim(result$sigle)) & !is.na(result$sigle_start))
+	if (length(shown) == 0) return(plan)
+	last <- NA_character_
+	for (p in seq_len(nrow(plan))) {
+		r <- plan$row[p]
+		if (!isTRUE(result$is_main[r])) next
+		line <- plan$line[p]
+		pad <- nchar(result$prefix_cont[r])
+		if (is.na(line) || !.main_lines_have_talk(line, pad, mm_chars)) next
+		who <- result$tierName[r]
+		source <- shown[result$tierName[shown] == who]
+		if (!is.na(last) && !identical(who, last) && length(source) > 0) {
+			sigle <- result$sigle[source[1]]
+			from <- result$sigle_start[source[1]]
+			to <- from + nchar(sigle) - 1L
+			if (to <= pad && nchar(line) >= to && !nzchar(stringr::str_trim(substr(line, from, to)))) {
+				plan$line[p] <- paste0(substr(line, 1L, from - 1L), sigle, substr(line, to + 1L, nchar(line)))
+			}
+		}
+		last <- who
+	}
 	plan
 }
 
@@ -4925,7 +4999,7 @@ helper_text_graphemes_split <- function(text) {
 	result
 }
 
-tokenize_content <- function(text) {
+tokenize_content <- function(text, whole = Inf, first_room = whole) {
 	graphemes <- helper_text_graphemes_split(text)
 	if (length(graphemes) == 0) return(list())
 	kind <- ifelse(graphemes == HARD_BREAK_CHAR, "break",
@@ -4940,19 +5014,39 @@ tokenize_content <- function(text) {
 			graphemes = graphemes[idx]
 		)
 	}
-	# A closing overlap bracket never begins a line (user 15.12.2026: "]" of
-	# "R[AL?   ]", widened to its partner, stood at the start of the next
-	# line in 208_032): the blanks in front of it are no break point.
+	# An overlap bracket stays on one line with what it holds (user 15.12.2026,
+	# 208_032): broken inside, its halves had no counterpart - "]" began a line,
+	# "s]er" stood below nothing. From the word with "[" to the word with its
+	# "]" the blanks are no break points, as long as the whole fits a line.
 	joined <- list()
-	for (token in tokens) {
-		n <- length(joined)
-		if (identical(token$type, "word") && identical(token$graphemes[1], "]") && n >= 2L &&
-		    identical(joined[[n]]$type, "space") && identical(joined[[n - 1L]]$type, "word")) {
-			joined[[n - 1L]]$graphemes <- c(joined[[n - 1L]]$graphemes, joined[[n]]$graphemes, token$graphemes)
-			joined[[n]] <- NULL
-		} else {
-			joined[[n + 1L]] <- token
+	k <- 1L
+	while (k <= length(tokens)) {
+		token <- tokens[[k]]
+		depth <- if (identical(token$type, "word")) sum(token$graphemes == "[") - sum(token$graphemes == "]") else 0L
+		if (depth > 0L) {
+			run <- token$graphemes
+			m <- k
+			while (depth > 0L && m < length(tokens) && !identical(tokens[[m + 1L]]$type, "break")) {
+				m <- m + 1L
+				run <- c(run, tokens[[m]]$graphemes)
+				depth <- depth + sum(tokens[[m]]$graphemes == "[") - sum(tokens[[m]]$graphemes == "]")
+			}
+			# a bracket that begins the row at a column given by its counterpart
+			# has less room: widened beyond the margin it closes at the margin
+			room <- if (k == 1L) first_room else whole
+			close <- length(run) - match("]", rev(run)) + 1L
+			while (depth <= 0L && length(run) > room && close > 2L && run[close - 1L] == " ") {
+				run <- run[-(close - 1L)]
+				close <- close - 1L
+			}
+			if (depth <= 0L && length(run) <= room) {
+				joined[[length(joined) + 1L]] <- list(type = "word", graphemes = run)
+				k <- m + 1L
+				next
+			}
 		}
+		joined[[length(joined) + 1L]] <- token
+		k <- k + 1L
 	}
 	tokens <- joined
 	# GAT latching "=" is a legal break point: the line may end on "=" and
@@ -5158,7 +5252,14 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
                                      continuation_arrow = 2L,
                                      rect_directives = NULL) {
 	rect_option <- as.integer(getOption("act.layout.rectangle.max.lines", 1L))
-	tokens <- tokenize_content(text)
+	# the first bracket of a row set below its counterpart begins at that column
+	bracket_at <- if (!is.null(anchors) && nrow(anchors) > 0 && all(c("char", "target_col") %in% names(anchors))) {
+		anchors$target_col[anchors$char == "[" & !is.na(anchors$target_col)]
+	} else {
+		numeric(0)
+	}
+	tokens <- tokenize_content(text, whole = width - nchar(prefix_cont),
+	                           first_room = if (length(bracket_at) > 0) width - bracket_at[1] + 2L else width - nchar(prefix_cont))
 	prefix_first_g <- helper_text_graphemes_split(prefix_first)
 	if (!is.null(start_col) && start_col > length(prefix_first_g) + 1L) {
 		prefix_first_g <- c(prefix_first_g,
@@ -7882,6 +7983,46 @@ apply_bracket_interna_padding <- function(ann, pairs) {
 			ann$text[j] <- pad_bracket_segment(ann$text[j], seg_j, abs(difference),
 			                                   ann$filler_inside[j])
 		}
+	}
+	ann
+}
+
+# Two speakers who overlap twice in a row: the talk between the two brackets is
+# seldom equally long. The shorter one waits - blanks before its second bracket
+# - so both pairs stand below each other on two lines (user 15.12.2026, 208_032:
+# "S[I:?] [como que" above "[los pie] <<laughing> emPIEzan-> [((laughs))]").
+# Without it the second bracket of the longer line was sent to a line of its
+# own. Only where the longer stretch fits one line.
+apply_bracket_gap_padding <- function(ann, pairs, width) {
+	if (nrow(pairs) < 2) return(ann)
+	pairs <- pairs[order(pairs$i_row, pairs$j_row, pairs$i_occurrence), , drop = FALSE]
+	for (p in seq_len(nrow(pairs) - 1L)) {
+		q <- p + 1L
+		i <- pairs$i_row[p]
+		j <- pairs$j_row[p]
+		if (pairs$i_row[q] != i || pairs$j_row[q] != j) next
+		if (pairs$i_occurrence[q] != pairs$i_occurrence[p] + 1L ||
+		    pairs$j_occurrence[q] != pairs$j_occurrence[p] + 1L) next
+		first_i <- extract_bracket_segment(ann$text[i], pairs$i_occurrence[p])
+		next_i <- extract_bracket_segment(ann$text[i], pairs$i_occurrence[q])
+		first_j <- extract_bracket_segment(ann$text[j], pairs$j_occurrence[p])
+		next_j <- extract_bracket_segment(ann$text[j], pairs$j_occurrence[q])
+		if (is.null(first_i) || is.null(next_i) || is.null(first_j) || is.null(next_j)) next
+		difference <- (next_j$start - first_j$end) - (next_i$start - first_i$end)
+		if (difference == 0L) next
+		short <- if (difference > 0L) i else j
+		long <- if (difference > 0L) j else i
+		short_first <- if (difference > 0L) first_i else first_j
+		short_next <- if (difference > 0L) next_i else next_j
+		long_first <- if (difference > 0L) first_j else first_i
+		long_next <- if (difference > 0L) next_j else next_i
+		if (long_next$end - long_first$start + 1L > width - 2L) next
+		between <- substr(ann$text[short], short_first$end + 1L, short_next$start - 1L)
+		blank <- stringi::stri_locate_last(between, regex = " ")[1, "start"]
+		if (is.na(blank) || stringr::str_detect(between, HARD_BREAK_CHAR)) next
+		at <- short_first$end + blank
+		ann$text[short] <- paste0(substr(ann$text[short], 1L, at), strrep(" ", abs(difference)),
+		                          substr(ann$text[short], at + 1L, nchar(ann$text[short])))
 	}
 	ann
 }
@@ -11314,6 +11455,7 @@ helper_layout_render <- function(t,
 		                               layer_at_fragment_end = identical(layout_mode, "mondada"),
 		                               layer_rows = advanced$layer.rows)
 		plan <- .apply_main_sigles(plan, result)
+		plan <- .close_brackets_at_margin(plan, result, prep$engine_width)
 		plan <- .apply_resume_markers(plan, result, prep$engine_width)
 		if (identical(layout_mode, "mondada")) {
 			plan <- apply_mondada_line_numbers(plan, result,
