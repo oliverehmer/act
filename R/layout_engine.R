@@ -19,6 +19,10 @@ HARD_BREAK_CHAR <- "\u23ce"
 # the parts it joins simply become one word. Both happen BEFORE alignment,
 # so no column ever shifts at render time.
 KEEP_TOGETHER_CHAR <- "\ue000"
+# Stands behind a part of a joined plain row while its rows are set: the
+# separator of the style where another part follows in the row, nothing at
+# the end of a row.
+PART_BORDER_CHAR <- "\ue001"
 # A description up to this many columns too long for the room between its two
 # marks gets blanks instead of a second row (user 14.12.2026: three; with ten
 # the talk of 402_009 line 03 was torn apart to spare one layer row).
@@ -2808,6 +2812,10 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 			if (!is.data.frame(parts) || nrow(parts) == 0L) next
 			skip <- if (!is.null(ann$indent_skip)) ann$indent_skip[j] else NA_character_
 			starts <- .fragment_text_starts(cache$lines, utterances, pad, skip)
+			if (is.null(ends)) ends <- .fragment_text_ends(cache$lines, utterances, pad)
+			parts <- .plain_parts_closed(ann, j, parts, utterances, starts, ends)
+			spans <- .utterance_spans(cache$lines, utterances, pad, starts)
+			starts <- .plain_starts_shifted(starts, parts, utterances, cache$lines)
 			rect_rows <- .plain_rectangle_rows(ann, j)
 			rectangle <- rect_rows > 0L && is.finite(limit) && !paste0(main_row, ":*") %in% rect_off
 			if (rectangle) {
@@ -2826,6 +2834,56 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 				col <- starts$col[utterance]
 				if (is.na(line) || is.na(col)) next
 				opens_overlap <- stringr::str_detect(utterances$content[utterance], "^\\s*\\[")
+				if (is.finite(limit)) {
+					asked_sign <- .rect_sign_lines(utterances)[utterance]
+					sp <- spans[[utterance]]
+					if (!(!is.na(asked_sign) && asked_sign >= 2L) && nrow(sp) > 0L &&
+							!.row_has_descriptions(ann, ref_main, main_row)) {
+						k <- nrow(sp)
+						if (nchar(strsplit(text, " ", fixed = TRUE)[[1]][1]) > limit - col + 1L) {
+							word_at <- .utterance_first_word_at(ann$text[main_row], utterances, utterance, skip)
+							if (!is.na(word_at)) {
+								change <- list(kind = "word", at = word_at)
+								break
+							}
+						}
+						if (nchar(text) > limit - col + 1L && nchar(text) <= limit - pad &&
+								.plain_may_break(cache$lines[line], col, pad, utterances$content[utterance], skip, utterance,
+																carries = .plain_description_ahead(ann, cache, main_row, line, col,
+																																		mm_matches, merge_map, anchor_chars))) {
+							change <- list(kind = "break", utterance = utterance)
+							break
+						}
+						v <- which(starts$line == sp$line[k] & starts$col > sp$first[k])
+						v <- intersect(v, .parts_utterances(parts, utterances))
+						follow <- if (length(v) > 0L) v[which.min(starts$col[v])] else NA_integer_
+						over <- .plain_by_line_pieces(text, sp, if (is.na(follow)) NA_integer_ else starts$col[follow],
+																					limit, nchar(ann$prefix_cont[j]),
+						                              head_shift = starts$shift[utterance])$over
+						if (over > 0L) {
+							if (!is.na(follow)) {
+								line_graphemes <- helper_text_graphemes_split(cache$lines[sp$line[k]])
+								word_end <- starts$col[follow]
+								while (word_end < length(line_graphemes) && !identical(line_graphemes[word_end + 1L], " ")) word_end <- word_end + 1L
+								if (word_end + over <= limit) {
+									change <- list(kind = "pad", utterance = follow, n = over)
+									break
+								}
+								if (!stringr::str_detect(utterances$content[follow], "^\\s*\\[")) {
+									change <- list(kind = "break", utterance = follow)
+									break
+								}
+							} else {
+								word_at <- .utterance_last_word_at(ann$text[main_row], sp$g_first[k], sp$g_last[k])
+								if (!is.na(word_at)) {
+									change <- list(kind = "word", at = word_at)
+									break
+								}
+							}
+						}
+						next
+					}
+				}
 				if (identical(previous_line, line) && previous_end + 1L > col - 1L) {
 					missing <- previous_end + 1L - (col - 1L)
 					# a wide hole in the talk reads like a silence or an overlap
@@ -2881,6 +2939,12 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 		}
 		if (is.null(change)) next
 		graphemes <- helper_text_graphemes_split(ann$text[main_row])
+		if (identical(change$kind, "word")) {
+			if (identical(graphemes[change$at - 1L], HARD_BREAK_CHAR)) next
+			graphemes <- append(graphemes, HARD_BREAK_CHAR, after = change$at - 1L)
+			ann$text[main_row] <- paste(graphemes, collapse = "")
+			next
+		}
 		boundary <- .fragment_boundary_in_text(graphemes, utterances, change$utterance)
 		if (is.na(boundary) || boundary <= 1L) next
 		if (identical(change$kind, "break")) {
@@ -2905,6 +2969,165 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 		ann$text[main_row] <- paste(graphemes, collapse = "")
 	}
 	ann
+}
+
+# ---- a plain part runs on under the lines of its utterance ----
+# One row per printed line; the rectangle and "no word of the utterance moves
+# down" stay where the turn carries descriptions (706_002: a moved word tore
+# `|turns torso twd stuf--|`).
+
+# Per utterance: the printed lines that hold a word of it (pauses left out),
+# with the first and last column and the running number of these letters.
+.utterance_spans <- function(lines, utterances, pad, starts) {
+	found <- .line_talk_positions(lines, pad)
+	found$pause <- rep(FALSE, nrow(found))
+	for (l in unique(found$line)) {
+		loc <- stringr::str_locate_all(lines[l], "\\((?:[0-9.]+|[.\\-]{1,3})\\)|<<[^>]*>|\\(\\([^)]*\\)\\)|\u00b0h+|h+\u00b0")[[1]]
+		if (nrow(loc) == 0L) next
+		rows <- which(found$line == l)
+		found$pause[rows] <- vapply(found$col[rows], function(col) any(col >= loc[, 1] & col <= loc[, 2]), logical(1))
+	}
+	counts <- vapply(.text_graphemes_talk(utterances$content)$talk, sum, integer(1))
+	before <- cumsum(c(0L, counts))[seq_along(counts)]
+	lapply(seq_len(nrow(utterances)), function(u) {
+		empty <- data.frame(line = integer(0), first = integer(0), last = integer(0), g_first = integer(0), g_last = integer(0))
+		if (counts[u] == 0L || is.na(starts$line[u])) return(empty)
+		idx <- seq.int(before[u] + 1L, before[u] + counts[u])
+		idx <- idx[idx <= nrow(found)]
+		idx <- idx[!found$pause[idx]]
+		idx <- idx[found$line[idx] > starts$line[u] | (found$line[idx] == starts$line[u] & found$col[idx] >= starts$col[u])]
+		if (length(idx) == 0L) return(empty)
+		out <- do.call(rbind, lapply(split(idx, found$line[idx]), function(i) {
+			data.frame(line = found$line[i[1]], first = min(found$col[i]), last = max(found$col[i]), g_first = min(i), g_last = max(i))
+		}))
+		out[order(out$line), , drop = FALSE]
+	})
+}
+
+# One row of the text under each line of the utterance; on its last line the
+# rest, bounded by the next utterance. `over`: columns the rest lacks there.
+.plain_by_line_pieces <- function(text, spans, follow_col, limit, own_pad, head_shift = 0L) {
+	words <- strsplit(text, " ", fixed = TRUE)[[1]]
+	pieces <- list()
+	k <- nrow(spans)
+	over <- 0L
+	for (j in seq_len(k)) {
+		col <- max(spans$first[j] - (if (j == 1L) head_shift else 0L), own_pad + 1L)
+		if (j < k) {
+			room <- limit - col + 1L
+			n <- 0L
+			used <- 0L
+			while (n < length(words) && used + (n > 0L) + nchar(words[n + 1L]) <= room) {
+				used <- used + (n > 0L) + nchar(words[n + 1L])
+				n <- n + 1L
+			}
+			if (n > 0L) {
+				pieces[[length(pieces) + 1L]] <- list(line = spans$line[j], col = col, chunks = paste(words[seq_len(n)], collapse = " "))
+				words <- words[-seq_len(n)]
+			}
+			if (length(words) == 0L) break
+		} else {
+			right <- if (is.na(follow_col)) limit else min(limit, follow_col - 2L)
+			rest <- paste(words, collapse = " ")
+			over <- max(0L, nchar(rest) - (right - col + 1L))
+			room <- max(right - col + 1L, max(nchar(words)))
+			if (col + room - 1L > limit) col <- max(own_pad + 1L, limit - room + 1L)
+			pieces[[length(pieces) + 1L]] <- list(line = spans$line[j], col = col, chunks = .plain_part_chunks(rest, room))
+		}
+	}
+	list(pieces = pieces, over = as.integer(over))
+}
+
+.utterance_first_word_at <- function(text, utterances, index, skip_regex) {
+	graphemes <- helper_text_graphemes_split(text)
+	at <- which(.text_graphemes_talk(text)$talk[[1]])
+	pieces <- .text_graphemes_talk(utterances$content)
+	totals <- vapply(pieces$talk, sum, integer(1))
+	in_head <- 0L
+	if (!is.na(skip_regex)) {
+		skipped <- stringr::str_extract(utterances$content[index], skip_regex)
+		head <- if (is.na(skipped)) 0L else length(helper_text_graphemes_split(skipped))
+		in_head <- sum(pieces$talk[[index]][seq_len(min(head, length(pieces$talk[[index]])))])
+	}
+	before <- sum(totals[seq_len(index - 1L)])
+	if (in_head < 1L || before + in_head + 1L > length(at)) return(NA_integer_)
+	start <- at[before + in_head + 1L]
+	while (start > 1L && !graphemes[start - 1L] %in% c(" ", HARD_BREAK_CHAR)) start <- start - 1L
+	if (start <= 1L || !identical(graphemes[start - 1L], " ")) return(NA_integer_)
+	start
+}
+
+# Index at which the last word of an utterance on a printed line begins; NA
+# when that word is the first of the utterance on the line.
+.utterance_last_word_at <- function(text, g_first, g_last) {
+	graphemes <- helper_text_graphemes_split(text)
+	at <- which(.text_graphemes_talk(text)$talk[[1]])
+	if (g_last > length(at)) return(NA_integer_)
+	start <- at[g_last]
+	while (start > 1L && !graphemes[start - 1L] %in% c(" ", HARD_BREAK_CHAR)) start <- start - 1L
+	if (start <= 1L || !identical(graphemes[start - 1L], " ") || start <= at[g_first]) return(NA_integer_)
+	start
+}
+
+# The parts of a joined plain row with the separator of its style behind a
+# part whose next part begins on the printed line on which its own utterance
+# ends: the two stand side by side there and show no border otherwise (user
+# 15.12.2026: "ich schwoere, ich habe mich verlaufen gut"). None at the end of
+# a line (convention) and none after a part that already ends in punctuation.
+.plain_parts_closed <- function(ann, i, parts, utterances, starts, ends) {
+	separator <- if (is.null(ann$join_separator)) NA_character_ else ann$join_separator[i]
+	if (!is.data.frame(parts) || nrow(parts) < 2L || is.na(separator) || !nzchar(separator)) return(parts)
+	text <- stringr::str_trim(parts$content, side = "right")
+	filled <- which(!is.na(text) & nzchar(stringr::str_squish(text)))
+	of <- vapply(parts$startsec, function(s) max(c(1L, which(utterances$startsec <= s + 0.01))), integer(1))
+	for (k in seq_len(length(filled) - 1L)) {
+		f <- filled[k]
+		next_line <- starts$line[of[filled[k + 1L]]]
+		if (is.na(next_line) || !identical(as.integer(ends[of[f]]), as.integer(next_line))) next
+		if (stringr::str_detect(text[f], "[.,;:!?\\-]$")) next
+		parts$content[f] <- paste0(text[f], PART_BORDER_CHAR)
+	}
+	parts
+}
+
+# A part that begins with the signs its utterance begins with ("\u00b0t" under
+# "[\u00b0t    ]") starts under these signs, not under the first letter behind
+# them (user 15.12.2026): the columns it moves to the left.
+.plain_part_head_shift <- function(text, lines, line, col) {
+	if (is.na(line) || is.na(col) || is.na(text)) return(0L)
+	head <- stringr::str_extract(text, "^[^\\p{L}\\p{N}\\s]+(?=[\\p{L}\\p{N}])")
+	if (is.na(head)) return(0L)
+	signs <- helper_text_graphemes_split(head)
+	printed <- helper_text_graphemes_split(lines[line])
+	from <- col - length(signs)
+	if (from < 1L || col - 1L > length(printed)) return(0L)
+	if (identical(printed[seq.int(from, col - 1L)], signs)) length(signs) else 0L
+}
+
+# The starts of the utterances as the parts of a plain row use them: moved
+# to the left by the signs a part shares with its utterance (`shift`).
+.plain_starts_shifted <- function(starts, parts, utterances, lines) {
+	starts$shift <- rep(0L, nrow(starts))
+	if (!is.data.frame(parts)) return(starts)
+	for (f in seq_len(nrow(parts))) {
+		u <- max(c(1L, which(utterances$startsec <= parts$startsec[f] + 0.01)))
+		if (starts$shift[u] > 0L) next
+		starts$shift[u] <- .plain_part_head_shift(stringr::str_squish(parts$content[f]), lines, starts$line[u], starts$col[u])
+	}
+	starts$col <- starts$col - starts$shift
+	starts
+}
+
+# The utterances that have a part in this plain row: only they bound the part before them.
+.parts_utterances <- function(parts, utterances) {
+	has <- !is.na(parts$content) & nzchar(stringr::str_squish(parts$content))
+	unique(vapply(parts$startsec[has], function(s) max(c(1L, which(utterances$startsec <= s + 0.01))), integer(1)))
+}
+
+# A layer row with descriptions belongs to the verbal row: there the rectangle stays.
+.row_has_descriptions <- function(ann, ref_main, main_row) {
+	any(!ann$is_main & !is.na(ref_main) & ref_main == main_row & !is.na(ann$align_chars) & nzchar(ann$align_chars) &
+			!(ann$align_mode %in% "point"))
 }
 
 # The part does not fit behind the start of its utterance: it would fit on
@@ -3002,6 +3225,16 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 # such row.
 .plain_start_lines <- function(ann, i, ref_main, rendered_cache, width, single = FALSE,
                               rect_off = character(0)) {
+	started <- .plain_start_lines_set(ann, i, ref_main, rendered_cache, width, single, rect_off)
+	if (is.null(started)) return(NULL)
+	separator <- if (is.null(ann$join_separator) || is.na(ann$join_separator[i])) "" else ann$join_separator[i]
+	started$lines <- stringr::str_replace_all(started$lines, paste0(PART_BORDER_CHAR, "(?=\\s*$)"), "")
+	started$lines <- stringr::str_replace_all(started$lines, stringr::fixed(PART_BORDER_CHAR), separator)
+	started
+}
+
+.plain_start_lines_set <- function(ann, i, ref_main, rendered_cache, width, single = FALSE,
+                                   rect_off = character(0)) {
 	if (isTRUE(ann$is_main[i]) || !isTRUE(ann$join[i]) || is.null(ann$fragments)) return(NULL)
 	if (!.layer_is_plain(ann$align_chars[i], ann$align_mode[i])) return(NULL)
 	parts <- ann$fragments[[i]]
@@ -3017,16 +3250,22 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 	skip <- if (!is.null(ann$indent_skip)) ann$indent_skip[i] else NA_character_
 	starts <- .fragment_text_starts(cache$lines, utterances,
 	                                nchar(ann$prefix_cont[main_row]), skip)
+	parts <- .plain_parts_closed(ann, i, parts, utterances, starts,
+	                             .fragment_text_ends(cache$lines, utterances, nchar(ann$prefix_cont[main_row])))
+	starts <- .plain_starts_shifted(starts, parts, utterances, cache$lines)
 	prefix <- ann$prefix_cont[i]
 	own_pad <- nchar(prefix)
 	# `width` counts from the left edge of the line, prefix included
 	limit <- if (is.finite(width)) width else Inf
 	rect_rows <- .plain_rectangle_rows(ann, i)
-	if (rect_rows > 0L && is.finite(limit) && !paste0(main_row, ":*") %in% rect_off) {
+	keep <- .row_has_descriptions(ann, ref_main, main_row)
+	drawn <- rect_rows > 0L && !paste0(main_row, ":*") %in% rect_off
+	if (is.finite(limit) && (drawn || (isTRUE(single) && !keep))) {
 		return(.plain_start_lines_rect(parts, utterances, cache$lines, starts, prefix, limit,
 		                               nchar(ann$prefix_cont[main_row]),
 		                               off = paste(main_row, seq_len(nrow(utterances)), sep = ":") %in% rect_off |
-		                               	(.rect_sign_only(ann, i) & !(.rect_sign_lines(utterances) >= 2L) %in% TRUE)))
+		                               	(.rect_sign_only(ann, i) & !(.rect_sign_lines(utterances) >= 2L) %in% TRUE) | !drawn,
+		                               keep = keep))
 	}
 	lines <- character(0)
 	targets <- integer(0)
@@ -3096,10 +3335,11 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 # .plain_rect_part(); row k of the parts of one printed line share a row, and
 # a part starts as high as all its rows stay clear of the parts before it.
 .plain_start_lines_rect <- function(parts, utterances, cache_lines, starts, prefix, limit,
-                                    pad_main, off) {
+                                    pad_main, off, keep = FALSE) {
 	own_pad <- nchar(prefix)
 	ends <- .fragment_text_ends(cache_lines, utterances, pad_main)
 	edges <- .plain_part_edges(cache_lines, utterances, starts, pad_main, limit)
+	spans <- .utterance_spans(cache_lines, utterances, pad_main, starts)
 	grid <- list()
 	order_targets <- integer(0)
 	open_target <- NA_integer_
@@ -3128,6 +3368,33 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 			right <- min(limit, max(.utterance_end_col(cache_lines, utterances, utterance, target, pad_main, col),
 			                        col + .plain_rect_width(text, asked) - 1L))
 		}
+		if (!forced && !keep && !is.na(starts$line[utterance]) && nrow(spans[[utterance]]) > 0L) {
+			sp <- spans[[utterance]]
+			last_line <- sp$line[nrow(sp)]
+			v <- which(starts$line == last_line & starts$col > sp$first[nrow(sp)])
+			v <- intersect(v, .parts_utterances(parts, utterances))
+			follow_col <- if (length(v) > 0L) min(starts$col[v]) else NA_integer_
+			for (piece in .plain_by_line_pieces(text, sp, follow_col, limit, own_pad,
+			                                    head_shift = starts$shift[utterance])$pieces) {
+				key <- as.character(piece$line)
+				rows <- grid[[key]]
+				if (is.null(rows)) {
+					rows <- character(0)
+					order_targets <- c(order_targets, piece$line)
+				}
+				free <- c(nchar(rows) <= piece$col - 2L, rep(TRUE, length(piece$chunks)))
+				first_row <- 1L
+				while (!all(free[first_row + seq_along(piece$chunks) - 1L])) first_row <- first_row + 1L
+				for (chunk in seq_along(piece$chunks)) {
+					row <- first_row + chunk - 1L
+					if (length(rows) < row) rows <- c(rows, prefix)
+					rows[row] <- paste0(rows[row], strrep(" ", piece$col - 1L - nchar(rows[row])), piece$chunks[chunk])
+				}
+				grid[[key]] <- rows
+			}
+			open_target <- last_line
+			next
+		}
 		placed <- .plain_rect_part(text, col, right, bounded, limit, own_pad,
 		                           first_words = if (forced && !is.null(parts$rect_word)) parts$rect_word[f] else 0L)
 		key <- as.character(target)
@@ -3149,6 +3416,7 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 		grid[[key]] <- rows
 	}
 	if (length(order_targets) == 0L) return(NULL)
+	order_targets <- sort(unique(order_targets))
 	lines <- unlist(lapply(order_targets, function(t) grid[[as.character(t)]]), use.names = FALSE)
 	targets <- unlist(lapply(order_targets, function(t) rep(t, length(grid[[as.character(t)]]))),
 	                  use.names = FALSE)
@@ -3433,6 +3701,8 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 			if (!is.data.frame(parts) || nrow(parts) == 0L) next
 			skip <- if (!is.null(ann$indent_skip)) ann$indent_skip[j] else NA_character_
 			starts <- .fragment_text_starts(lines, utterances, pad, skip)
+			parts <- .plain_parts_closed(ann, j, parts, utterances, starts, ends)
+			starts <- .plain_starts_shifted(starts, parts, utterances, lines)
 			previous_line <- NA_integer_
 			previous_end <- 0L
 			previous_bounded <- NA_integer_
