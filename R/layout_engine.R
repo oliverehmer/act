@@ -7844,8 +7844,9 @@ compute_bracket_pairs <- function(ann) {
 		}
 	}
 	if (length(units) == 0) return(pairs)
-	unit_order <- order(vapply(units, function(u) u$start, numeric(1)),
-	                    vapply(units, function(u) u$j, numeric(1)))
+	unit_start <- vapply(units, function(u) u$start, numeric(1))
+	unit_j <- vapply(units, function(u) u$j, numeric(1))
+	unit_order <- order(unit_start, unit_j)
 
 	for (u in units[unit_order]) {
 		j <- u$j
@@ -7874,6 +7875,12 @@ compute_bracket_pairs <- function(ann) {
 			                  allow_consumed = FALSE,
 			                  simultaneous_only = FALSE)
 			if (is.null(best)) next
+			# A target that has already ended is only taken within the end tolerance.
+			# When another speaker begins a bracket together with this one, the two
+			# overlap each other: this unit stays free as the origin of the later one.
+			ended <- bracket_time_j >= bracket_info[[best[1]]]$fragment_end[best[2]] - 1e-9
+			if (ended && any(unit_j > j & abs(unit_start - u$start) <= 1e-9 &
+			                 ann$tierName[unit_j] != ann$tierName[j])) next
 			add_pair(best[1], best[2], j, u$occ_sequence[1], bracket_time_j)
 			m <- 1L
 			while ((best[2] + m) <= open_counts[best[1]] &&
