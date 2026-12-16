@@ -214,9 +214,14 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	ann$lead_first <- .leads_transcript(ann)
 
 	all_anchor_chars <- unique(c("[", mm_anchor_chars))
+	# A line break the user typed at a mark holds for its partner too, and a mark
+	# shared by two descriptions stands on both lines (user 16.12.2026).
+	typed_breaks <- .typed_breaks_at_marks(ann, mm_matches, all_anchor_chars)
+	ann <- typed_breaks$ann
+	mm_matches <- typed_breaks$mm
 	ann_base <- ann
 	mm_matches_base <- mm_matches
-	no_fold <- NULL
+	no_fold <- typed_breaks$no_fold
 	unfold_rounds <- 0L
 	merge_map <- NULL
 	merge_events <- NULL
@@ -524,7 +529,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 				seam_rejected <- c(seam_rejected, paste(seam_done$layer_row[bad], seam_done$char[bad],
 				                                        seam_done$layer_close[bad]))
 				seam_done <- seam_done[!bad, , drop = FALSE]
-				rebuilt <- .seam_splits_rebuild(ann_base_seamless, mm_matches_seamless, seam_done)
+				rebuilt <- .seam_splits_rebuild(ann_base_seamless, mm_matches_seamless, seam_done,
+				                                typed_breaks$no_fold)
 				ann_base <- rebuilt$ann
 				mm_matches_base <- rebuilt$mm
 				no_fold <- rebuilt$no_fold
@@ -560,7 +566,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	}
 	if (!is.null(no_fold) && nrow(mm_matches) > 0 && is.finite(text_body_width) &&
 	    fold_rounds < 3L) {
-		seam_keys <- .seam_no_fold_keys(seam_done, mm_matches_base)
+		seam_keys <- c(.seam_no_fold_keys(seam_done, mm_matches_base),
+		               .seam_no_fold_keys(typed_breaks$done, mm_matches_base))
 		alone <- .unfold_halves_alone(no_fold, measured, ann, merge_map,
 		                              setdiff(all_anchor_chars, "["), skip = seam_keys)
 		if (nrow(alone) > 0L) {
@@ -586,7 +593,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			rect_rounds <- rect_rounds + 1L
 			ann_base <- ann_base_seamless
 			mm_matches_base <- mm_matches_seamless
-			no_fold <- NULL
+			no_fold <- typed_breaks$no_fold
 			fold_kept <- NULL
 			fold_rounds <- 0L
 			seam_done <- NULL
@@ -2294,8 +2301,11 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			# edge flag and its exact edge time, and the close of one action
 			# and the open of the next both went to the same mark (user case
 			# 706_002, 2026-12-01).
-			latch <- if (isTRUE(ann$is_main[r])) graphemes == "=" else
-				rep(FALSE, length(graphemes))
+			# A line break the user typed at the edge is no talk either, in a
+			# verbal and in a layer annotation: the mark behind "<break>+BA swd+"
+			# lost the start time and with it its verbal partner (706_002,
+			# user 16.12.2026).
+			latch <- graphemes == HARD_BREAK_CHAR | (isTRUE(ann$is_main[r]) & graphemes == "=")
 			leading_end <- 0L
 			g_idx <- 1L
 			while (g_idx <= length(graphemes) &&
@@ -9503,6 +9513,140 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 	}, logical(1))
 }
 
+# A line break typed at a mark, in the verbal line or in front of the mark of a
+# layer description: the verbal line breaks at that mark, and where one
+# description ends and the next begins there the mark closes the upper line and
+# opens the lower one, also when it is typed once and whatever the closing
+# description holds ("+...+" and "<break>+BA swd+", 706_002, user 16.12.2026).
+# Returns the changed frame and matches, the marks kept from folding and their
+# seams (layer_row, char, layer_close).
+.typed_breaks_at_marks <- function(ann, mm_matches, anchor_chars) {
+	out <- list(ann = ann, mm = mm_matches, no_fold = NULL, done = NULL)
+	if (is.null(mm_matches) || nrow(mm_matches) == 0) return(out)
+	if (!any(stringr::str_detect(ann$content, stringr::fixed(HARD_BREAK_CHAR)), na.rm = TRUE)) return(out)
+	marks <- setdiff(anchor_chars, "[")
+	between_ok <- function(g) all(g %in% c(anchor_chars, "=", HARD_BREAK_CHAR) | stringr::str_detect(g, "^\\s$"))
+	span <- function(g, from, to) if (to >= from) g[from:to] else character(0)
+	seams <- unique(mm_matches[, c("layer_row", "char", "layer_occurrence")])
+	for (s in seq_len(nrow(seams))) {
+		mm <- out$mm
+		layer_row <- seams$layer_row[s]
+		char <- seams$char[s]
+		layer_occurrence <- seams$layer_occurrence[s]
+		if (!(char %in% marks) || identical(ann$align_mode[layer_row], "point")) next
+		of_layer <- mm$layer_row == layer_row & mm$char == char
+		opening <- mm[of_layer & mm$layer_occurrence == layer_occurrence, , drop = FALSE]
+		if (nrow(opening) != 1L) next
+		row <- opening$main_row
+		occurrence <- opening$main_occurrence
+		if (!isTRUE(out$ann$is_main[row]) || !isTRUE(out$ann$wrap[row])) next
+		layer <- helper_text_graphemes_split(out$ann$content[layer_row])
+		open_at <- .symbol_index_in_text(layer, char, layer_occurrence)
+		if (is.na(open_at)) next
+		plain <- out$ann
+		plain$text <- stringr::str_remove_all(plain$content, stringr::fixed(HARD_BREAK_CHAR))
+		if (!.layer_symbol_opens(plain, NULL, layer_row, char, layer_occurrence, anchor_chars)) next
+		close_at <- if (layer_occurrence > 1L) .symbol_index_in_text(layer, char, layer_occurrence - 1L) else NA_integer_
+		is_seam <- !is.na(close_at) && between_ok(span(layer, close_at + 1L, open_at - 1L)) &&
+			!.layer_symbol_opens(plain, NULL, layer_row, char, layer_occurrence - 1L, anchor_chars)
+		# the break of the layer: between the two marks, or in front of the cluster of the opening one
+		first <- open_at
+		while (first > 1L && layer[first - 1L] %in% c(anchor_chars, "=")) first <- first - 1L
+		layer_break <- if (is_seam) HARD_BREAK_CHAR %in% span(layer, close_at + 1L, open_at - 1L) else
+			first > 1L && layer[first - 1L] == HARD_BREAK_CHAR
+		twice <- FALSE
+		verbal <- helper_text_graphemes_split(out$ann$content[row])
+		at <- .symbol_index_in_text(verbal, char, occurrence)
+		if (is.na(at)) next
+		from <- at
+		if (is_seam) {
+			closing <- mm[of_layer & mm$layer_occurrence == layer_occurrence - 1L, , drop = FALSE]
+			if (nrow(closing) > 0 && !all(closing$main_row == row & closing$main_occurrence == occurrence)) {
+				# typed twice: both marks of the verbal line stand side by side
+				if (nrow(closing) != 1L || closing$main_row != row || closing$main_occurrence != occurrence - 1L) next
+				from <- .symbol_index_in_text(verbal, char, occurrence - 1L)
+				if (is.na(from) || !between_ok(span(verbal, from + 1L, at - 1L))) next
+				twice <- TRUE
+			}
+		}
+		# the breaks typed at the cluster of the verbal line
+		region <- c(anchor_chars, "=", HARD_BREAK_CHAR)
+		left <- from
+		while (left > 1L && (verbal[left - 1L] %in% region || stringr::str_detect(verbal[left - 1L], "^\\s$"))) left <- left - 1L
+		right <- at
+		while (right < length(verbal) &&
+		       (verbal[right + 1L] %in% region || stringr::str_detect(verbal[right + 1L], "^\\s$"))) right <- right + 1L
+		typed <- left - 1L + which(verbal[left:right] == HARD_BREAK_CHAR)
+		if (!layer_break && length(typed) == 0L) next
+		if (!is_seam) {
+			# no description ends here: the verbal line breaks in front of the cluster, never inside a word
+			if (length(typed) > 0L) next
+			first <- at
+			while (first > 1L && verbal[first - 1L] %in% c(anchor_chars, "=")) first <- first - 1L
+			if (first <= 1L || !stringr::str_detect(verbal[first - 1L], "^[\\s.,;?)-]$")) next
+			out$ann <- .content_edit(out$ann, row, first, insert = HARD_BREAK_CHAR)
+			next
+		}
+		# one break between the halves, set by .apply_unfold_breaks(): the typed ones go
+		for (b in rev(typed)) out$ann <- .content_edit(out$ann, row, b)
+		if (twice) {
+			out$no_fold <- rbind(out$no_fold,
+				data.frame(row = row, char = char, occurrence = occurrence, first = occurrence - 1L, stringsAsFactors = FALSE),
+				data.frame(row = layer_row, char = char, occurrence = layer_occurrence, first = layer_occurrence - 1L,
+				           stringsAsFactors = FALSE))
+		} else {
+			split <- data.frame(row = row, char = char, occurrence = occurrence, layer_row = layer_row,
+			                    layer_close = layer_occurrence - 1L, stringsAsFactors = FALSE)
+			applied <- .seam_split_apply(out$ann, out$mm, out$no_fold, split)
+			if (is.null(applied)) next
+			out$ann <- applied$ann
+			out$mm <- applied$mm
+			out$no_fold <- applied$no_fold
+		}
+		out$done <- rbind(out$done, data.frame(layer_row = layer_row, char = char, layer_close = layer_occurrence - 1L,
+		                                       stringsAsFactors = FALSE))
+	}
+	out
+}
+
+# One grapheme of the verbal text of `row` taken away (`insert` NULL) or put in
+# front of `index`, in the content, its fragment and the times of its symbols.
+.content_edit <- function(ann, row, index, insert = NULL) {
+	change <- function(graphemes, at) paste(if (is.null(insert)) graphemes[-at] else append(graphemes, insert, after = at - 1L),
+	                                        collapse = "")
+	by <- if (is.null(insert)) -1L else 1L
+	ann$content[row] <- change(helper_text_graphemes_split(ann$content[row]), index)
+	fragments <- if (!is.null(ann$fragments)) ann$fragments[[row]] else NULL
+	if (is.data.frame(fragments)) {
+		offset <- 0L
+		for (f in seq_len(nrow(fragments))) {
+			separator <- length(helper_text_graphemes_split(fragments$sep_before[f]))
+			content <- if (is.na(fragments$content[f])) character(0) else helper_text_graphemes_split(fragments$content[f])
+			at <- index - offset - separator
+			if (at >= 1L && at <= length(content)) {
+				fragments$content[f] <- change(content, at)
+				ann$fragments[[row]] <- fragments
+				break
+			}
+			offset <- offset + separator + length(content)
+		}
+	}
+	times <- if (!is.null(ann$symbol_times_table)) ann$symbol_times_table[[row]] else NULL
+	if (!is.null(times) && nrow(times) > 0) {
+		later <- times$index >= index
+		if (any(later)) {
+			self <- which(later)[which.min(times$index[later])]
+			here <- exists("at", inherits = FALSE) && at >= 1L
+			same <- here & later & times$fragment_start == times$fragment_start[self] &
+				times$fragment_end == times$fragment_end[self] & times$fragment_index >= at
+			times$fragment_index[same] <- times$fragment_index[same] + by
+			times$index[later] <- times$index[later] + by
+			ann$symbol_times_table[[row]] <- times
+		}
+	}
+	ann
+}
+
 # The seams that stand at a line edge: a mark typed once in the verbal line that
 # pairs with two marks of a layer row meeting there ("band%" + "%..."). Typed
 # once, the fold logic never unfolds it, so "%...->" began at the end of the
@@ -9759,8 +9903,7 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 }
 
 # The splits that stay, applied again to the frame without any split.
-.seam_splits_rebuild <- function(ann_base, mm_matches_base, done) {
-	no_fold <- NULL
+.seam_splits_rebuild <- function(ann_base, mm_matches_base, done, no_fold = NULL) {
 	for (i in seq_len(if (is.null(done)) 0L else nrow(done))) {
 		opening <- mm_matches_base[mm_matches_base$layer_row == done$layer_row[i] &
 		                           mm_matches_base$char == done$char[i] &
