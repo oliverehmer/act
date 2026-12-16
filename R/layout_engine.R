@@ -178,6 +178,9 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		                                layer_seam = time_tolerance)
 		main_fragment_starts <- attr(ann, "main_fragment_starts")
 	} else {
+		# every annotation begins a line of its own: a break typed at its edge is
+		# done already, and it would hide a mark there from its partner
+		ann$content <- .edge_breaks_dropped(ann$content, mm_anchor_chars)
 		# GAT exception (user decision 2026-08-17): consecutive verbal
 		# annotations made of nothing but pauses and symbols share a line.
 		ann <- concatenate_mondada_rows(ann, mm_anchor_chars,
@@ -9578,6 +9581,8 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 		       (verbal[right + 1L] %in% region || stringr::str_detect(verbal[right + 1L], "^\\s$"))) right <- right + 1L
 		typed <- left - 1L + which(verbal[left:right] == HARD_BREAK_CHAR)
 		if (!layer_break && length(typed) == 0L) next
+		# nothing follows in the turn: the mark would stand alone on its line (203_047, "*releases LH from StuF*")
+		if (right >= length(verbal)) next
 		if (!is_seam) {
 			# no description ends here: the verbal line breaks in front of the cluster, never inside a word
 			if (length(typed) > 0L) next
@@ -9587,7 +9592,7 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			out$ann <- .content_edit(out$ann, row, first, insert = HARD_BREAK_CHAR)
 			next
 		}
-		# one break between the halves, set by .apply_unfold_breaks(): the typed ones go
+		# one break between the halves, in the text from the start: the first measurement must see it
 		for (b in rev(typed)) out$ann <- .content_edit(out$ann, row, b)
 		if (twice) {
 			out$no_fold <- rbind(out$no_fold,
@@ -9602,11 +9607,29 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			out$ann <- applied$ann
 			out$mm <- applied$mm
 			out$no_fold <- applied$no_fold
+			occurrence <- occurrence + 1L
 		}
+		lower <- .symbol_index_in_text(helper_text_graphemes_split(out$ann$content[row]), char, occurrence)
+		out$ann <- .content_edit(out$ann, row, lower, insert = HARD_BREAK_CHAR)
 		out$done <- rbind(out$done, data.frame(layer_row = layer_row, char = char, layer_close = layer_occurrence - 1L,
 		                                       stringsAsFactors = FALSE))
 	}
 	out
+}
+
+# `content` without the line breaks typed at the edges of an annotation, beside
+# its marks or alone; a break inside the text stays.
+.edge_breaks_dropped <- function(content, marks) {
+	vapply(content, function(text) {
+		if (is.na(text) || !stringr::str_detect(text, stringr::fixed(HARD_BREAK_CHAR))) return(text)
+		g <- helper_text_graphemes_split(text)
+		edge <- g %in% c(marks, "=", HARD_BREAK_CHAR) | stringr::str_detect(g, "^\\s$")
+		if (all(edge)) return(text)
+		inside <- range(which(!edge))
+		side <- list(seq_len(inside[1] - 1L), seq_along(g)[seq_along(g) > inside[2]])
+		drop <- unlist(lapply(side, function(at) at[g[at] == HARD_BREAK_CHAR]))
+		if (length(drop) == 0L) text else paste(g[-drop], collapse = "")
+	}, character(1), USE.NAMES = FALSE)
 }
 
 # One grapheme of the verbal text of `row` taken away (`insert` NULL) or put in
