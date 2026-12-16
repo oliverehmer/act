@@ -6877,6 +6877,7 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE) {
 
 	used_main <- character(0)
 	handover <- list()
+	takers <- list()
 	rows_list <- list()
 	splits_list <- list()
 	swapped_any <- FALSE
@@ -6989,6 +6990,10 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE) {
 					key <- paste(seg_main$row[m_idx], symbol_char,
 					             seg_main$occurrence[m_idx])
 					taken_now <- c(taken_now, key)
+					takers[[length(takers) + 1L]] <- list(char = symbol_char,
+						tier = ann$tierName[i], time = seg_layer$time[k],
+						main_row = seg_main$row[m_idx],
+						main_occurrence = seg_main$occurrence[m_idx])
 					if (key %in% used_main) {
 						handover[[key]] <- NULL
 					} else {
@@ -6998,6 +7003,41 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE) {
 							trailing = isTRUE(seg_layer$trailing[k]))
 					}
 				}
+			}
+		}
+	}
+	# Two layer tiers at one verbal symbol (user 2026-12-16): actions of two
+	# tiers that begin or end together are often marked ONCE in the verbal
+	# line. A layer symbol that found no verbal symbol of its own takes the
+	# one of the same symbol of another tier at the same time. Where the
+	# verbal line holds two marks, each tier keeps its own (matched above).
+	if (length(takers) > 0) {
+		matched_keys <- vapply(rows_list, function(x) paste(x$layer_row, x$char,
+			x$layer_occurrence), character(1))
+		taker_char <- vapply(takers, function(x) x$char, character(1))
+		taker_tier <- vapply(takers, function(x) as.character(x$tier), character(1))
+		taker_time <- vapply(takers, function(x) as.numeric(x$time), numeric(1))
+		for (i in seq_len(nrow(ann))) {
+			chars <- ann$align_chars[i]
+			if (is.na(chars) || nchar(chars) == 0 || is.na(ann$align_mode[i])) next
+			# image marks keep their own placing (one row of marks per turn)
+			if (identical(ann$align_mode[i], "point")) next
+			layer_symbols <- symbol_times(i, strsplit(chars, "")[[1]])
+			if (is.null(layer_symbols)) next
+			for (k in seq_len(nrow(layer_symbols))) {
+				if (paste(i, layer_symbols$char[k], layer_symbols$occurrence[k]) %in%
+				    matched_keys) next
+				apart <- abs(taker_time - layer_symbols$time[k])
+				near <- which(taker_char == layer_symbols$char[k] &
+					taker_tier != as.character(ann$tierName[i]) &
+					!is.na(apart) & apart <= handover_tolerance)
+				if (length(near) == 0) next
+				twin <- takers[[near[which.min(apart[near])]]]
+				rows_list[[length(rows_list) + 1]] <- list(
+					layer_row = i, char = layer_symbols$char[k],
+					layer_occurrence = layer_symbols$occurrence[k],
+					main_row = twin$main_row,
+					main_occurrence = twin$main_occurrence)
 			}
 		}
 	}
