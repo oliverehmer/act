@@ -6959,6 +6959,14 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE) {
 					ann$tierName[info$consumer_row] == ann$tierName[i] &&
 					abs(ann$endsec[info$consumer_row] - ann$startsec[i]) <= handover_tolerance
 			}, logical(1), USE.NAMES = FALSE)
+			# Two verbal marks at the seam of two annotations (user file 706_002,
+			# 2026-12-16: a mark ends one annotation, the same mark begins the
+			# next): the opening action takes the free second mark. Shared with
+			# the closing action, the second mark stayed without a partner.
+			if (any(shareable) && any(!consumed)) {
+				shareable <- shareable & !.free_mark_follows(ann, main_seq,
+					shareable, !consumed, handover_tolerance)
+			}
 			main_seq <- main_seq[!consumed | shareable, , drop = FALSE]
 			if (nrow(main_seq) == 0) next
 			# Same guard for the main side: per row, lift time inversions
@@ -7531,6 +7539,29 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE) {
 		}
 	}
 	keys
+}
+
+# Shared verbal marks that are followed by a free mark of the same character
+# across the seam to the next annotation of the same tier (no gap), with
+# nothing but marks in between (no letter, digit, blank or bracket).
+.free_mark_follows <- function(ann, main_seq, shared, free, tolerance) {
+	talk <- "[\\p{L}\\p{N}\\s()\\[\\]]"
+	only_marks <- function(graphemes) !any(stringr::str_detect(graphemes, talk))
+	vapply(seq_len(nrow(main_seq)), function(s) {
+		if (!shared[s]) return(FALSE)
+		row_s <- main_seq$row[s]
+		graphemes_s <- helper_text_graphemes_split(ann$content[row_s])
+		if (!only_marks(graphemes_s[-seq_len(main_seq$index[s])])) return(FALSE)
+		for (n in which(free)) {
+			row_n <- main_seq$row[n]
+			if (identical(row_n, row_s) ||
+			    !identical(ann$tierName[row_n], ann$tierName[row_s]) ||
+			    abs(ann$startsec[row_n] - ann$endsec[row_s]) > tolerance) next
+			head_n <- helper_text_graphemes_split(ann$content[row_n])
+			if (only_marks(head_n[seq_len(main_seq$index[n] - 1L)])) return(TRUE)
+		}
+		FALSE
+	}, logical(1))
 }
 
 # Seam twins: in a row joined from several annotations the close of one
