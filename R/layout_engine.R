@@ -3019,17 +3019,20 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 	}
 	counts <- vapply(.text_graphemes_talk(utterances$content)$talk, sum, integer(1))
 	before <- cumsum(c(0L, counts))[seq_along(counts)]
+	empty <- data.frame(line = integer(0), first = integer(0), last = integer(0), g_first = integer(0), g_last = integer(0))
 	lapply(seq_len(nrow(utterances)), function(u) {
-		empty <- data.frame(line = integer(0), first = integer(0), last = integer(0), g_first = integer(0), g_last = integer(0))
 		if (counts[u] == 0L || is.na(starts$line[u])) return(empty)
 		idx <- seq.int(before[u] + 1L, before[u] + counts[u])
 		idx <- idx[idx <= nrow(found)]
 		idx <- idx[!found$pause[idx]]
 		idx <- idx[found$line[idx] > starts$line[u] | (found$line[idx] == starts$line[u] & found$col[idx] >= starts$col[u])]
 		if (length(idx) == 0L) return(empty)
-		out <- do.call(rbind, lapply(split(idx, found$line[idx]), function(i) {
-			data.frame(line = found$line[i[1]], first = min(found$col[i]), last = max(found$col[i]), g_first = min(i), g_last = max(i))
-		}))
+		groups <- split(idx, found$line[idx])
+		out <- data.frame(line = vapply(groups, function(i) found$line[i[1]], found$line[1]),
+			first = vapply(groups, function(i) min(found$col[i]), found$col[1]),
+			last = vapply(groups, function(i) max(found$col[i]), found$col[1]),
+			g_first = vapply(groups, min, integer(1)), g_last = vapply(groups, max, integer(1)),
+			row.names = names(groups))
 		out[order(out$line), , drop = FALSE]
 	})
 }
