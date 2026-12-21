@@ -857,11 +857,54 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	cache
 }
 
-# One main row as `.render_main_positions()` measures it; `cache` holds the
-# rows measured before (overlap brackets align to them).
+# ===== RESULTS PER VERBAL ROW =====
+# A pass of the room loops changes about one verbal row, and all rows were
+# measured again (706_002 Mondada: 195 passes, measured 2026-12-21). What a row
+# gave for the same inputs is kept, also for the next print of the file.
+.LAYOUT_ROW_MEMO <- new.env(parent = emptyenv(), hash = TRUE)
+
+# The key holds everything the work on one row reads: the given values, and
+# the act options, which the engine reads on its way (a changed option must
+# never print an old result).
+.row_memo_key <- function(kind, ...) {
+	set <- options()
+	paste0(kind, digest::digest(list(..., set[startsWith(names(set), "act.")]), algo = "md5"))
+}
+
+.row_memo_keep <- function(key, value) {
+	if (length(.LAYOUT_ROW_MEMO) > 20000L) {
+		rm(list = ls(.LAYOUT_ROW_MEMO, all.names = TRUE), envir = .LAYOUT_ROW_MEMO)
+	}
+	assign(key, value, envir = .LAYOUT_ROW_MEMO)
+	value
+}
+
+# All columns of the given rows, and what else hangs on the table.
+.row_memo_fields <- function(ann, rows) {
+	list(lapply(ann, function(column) column[rows]),
+	     attributes(ann)[setdiff(names(attributes(ann)), c("names", "row.names", "class"))])
+}
+
 .render_main_row <- function(ann, i, cache, pairs, text_body_width, ref_main,
                              mm_matches, merge_map, main_fragment_starts,
                              arrow_mode, all_anchor_chars) {
+	# as in the work itself: a row is measured against the rows before it only
+	if (length(cache) >= i) cache[seq.int(i, length(cache))] <- list(NULL)
+	partners <- pairs[pairs$j_row %in% i, , drop = FALSE]
+	key <- .row_memo_key("row", .row_memo_fields(ann, i), partners, cache[partners$i_row],
+		text_body_width, mm_matches[mm_matches$main_row %in% i, , drop = FALSE], merge_map,
+		main_fragment_starts, arrow_mode, all_anchor_chars)
+	kept <- .LAYOUT_ROW_MEMO[[key]]
+	if (!is.null(kept)) return(kept)
+	.row_memo_keep(key, .render_main_row_work(ann, i, cache, pairs, text_body_width, ref_main,
+		mm_matches, merge_map, main_fragment_starts, arrow_mode, all_anchor_chars))
+}
+
+# One main row as `.render_main_positions()` measures it; `cache` holds the
+# rows measured before (overlap brackets align to them).
+.render_main_row_work <- function(ann, i, cache, pairs, text_body_width, ref_main,
+                                  mm_matches, merge_map, main_fragment_starts,
+                                  arrow_mode, all_anchor_chars) {
 	# A single row is measured against the rows before it only, as in the whole
 	# pass: with the later rows in the cache the control measurement of an
 	# unchanged row gave other lines (24 of 1609 measurements, 13.12.2026), and
@@ -2825,8 +2868,29 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 	               	.layer_is_plain(ann$align_chars[j], ann$align_mode[j])
 	               }, logical(1)))
 	if (length(plain) == 0L) return(ann)
+	for (main_row in unique(ref_main[plain])) {
+		key <- .row_memo_key("room", .row_memo_fields(ann, c(main_row, which(ref_main %in% main_row))),
+			measured[[main_row]]$lines, text_body_width,
+			if (is.null(mm_matches)) NULL else mm_matches[mm_matches$main_row %in% main_row, , drop = FALSE],
+			merge_map, anchor_chars, closing_first, rect_off)
+		kept <- .LAYOUT_ROW_MEMO[[key]]
+		if (is.null(kept)) {
+			kept <- .row_memo_keep(key, .plain_room_row(main_row, plain, ann, measured, ref_main, text_body_width,
+				mm_matches, merge_map, anchor_chars, closing_first, rect_off)$text[main_row])
+		}
+		ann$text[main_row] <- kept
+	}
+	ann
+}
+
+# The step for one verbal row; `plain`: the joined plain rows of the transcript.
+.plain_room_row <- function(only_row, plain, ann, measured, ref_main, text_body_width,
+                            mm_matches = NULL, merge_map = NULL,
+                            anchor_chars = character(0), closing_first = FALSE,
+                            rect_off = character(0)) {
 	talk <- function(graphemes) stringr::str_detect(graphemes, "^[\\p{L}\\p{N}]$")
 	for (main_row in unique(ref_main[plain])) {
+		if (!identical(main_row, only_row)) next
 		if (!isTRUE(ann$wrap[main_row])) next
 		cache <- measured[[main_row]]
 		utterances <- ann$fragments[[main_row]]
