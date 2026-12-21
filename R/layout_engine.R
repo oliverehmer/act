@@ -3357,12 +3357,20 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 	limit <- if (is.finite(width)) width else Inf
 	rect_rows <- .plain_rectangle_rows(ann, i)
 	keep <- .row_has_descriptions(ann, ref_main, main_row)
-	drawn <- rect_rows > 0L && !paste0(main_row, ":*") %in% rect_off
+	turn_off <- paste0(main_row, ":*") %in% rect_off | paste(main_row, seq_len(nrow(utterances)), sep = ":") %in% rect_off
+	over <- rep(FALSE, nrow(utterances))
+	# a turn or an utterance that runs free keeps the border of rule 6.8: a part
+	# that would pass the next annotation is printed in its rectangle
+	if (rect_rows > 0L && any(turn_off) && is.finite(limit)) {
+		over <- .plain_parts_over(parts, utterances, cache$lines, starts,
+		                          nchar(ann$prefix_cont[main_row]), limit)
+	}
+	drawn <- rect_rows > 0L && (!all(turn_off) || any(over))
 	if (is.finite(limit) && (drawn || (isTRUE(single) && !keep))) {
 		return(.plain_start_lines_rect(parts, utterances, cache$lines, starts, prefix, limit,
 		                               nchar(ann$prefix_cont[main_row]),
-		                               off = paste(main_row, seq_len(nrow(utterances)), sep = ":") %in% rect_off |
-		                               	(.rect_sign_only(ann, i) & !(.rect_sign_lines(utterances) >= 2L) %in% TRUE) | !drawn,
+		                               off = (turn_off & !over) | !drawn |
+		                               	(.rect_sign_only(ann, i) & !(.rect_sign_lines(utterances) >= 2L) %in% TRUE),
 		                               keep = keep))
 	}
 	lines <- character(0)
@@ -3644,6 +3652,32 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 }
 
 # Narrowest width at which `text` takes at most `rows` rows.
+# Does the joined plain part of an utterance, set in one row, pass the first
+# printed character of the next annotation of its line? (rule 6.8)
+.plain_part_over <- function(text, col, edges, utterance) {
+	!is.na(edges$next_utterance[utterance]) && nchar(text) > edges$right[utterance] - col + 1L
+}
+
+# The same per utterance of a verbal row, for the print: TRUE where a part
+# of the layer passes the next annotation and its utterance ends on the line
+# where it begins.
+.plain_parts_over <- function(parts, utterances, cache_lines, starts, pad_main, limit) {
+	over <- rep(FALSE, nrow(utterances))
+	ends <- .fragment_text_ends(cache_lines, utterances, pad_main)
+	edges <- .plain_part_edges(cache_lines, utterances, starts, pad_main, limit)
+	for (f in seq_len(nrow(parts))) {
+		text <- parts$content[f]
+		if (is.na(text)) next
+		text <- stringr::str_squish(text)
+		if (!nzchar(text)) next
+		utterance <- max(c(1L, which(utterances$startsec <= parts$startsec[f] + 0.01)))
+		if (is.na(starts$line[utterance]) || is.na(starts$col[utterance]) ||
+		    !identical(ends[utterance], starts$line[utterance])) next
+		if (.plain_part_over(text, starts$col[utterance], edges, utterance)) over[utterance] <- TRUE
+	}
+	over
+}
+
 .plain_rect_width <- function(text, rows) {
 	need <- max(nchar(strsplit(text, " ", fixed = TRUE)[[1]]))
 	while (length(.plain_part_chunks(text, need)) > rows && need < nchar(text)) need <- need + 1L
