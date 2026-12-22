@@ -2,7 +2,7 @@
 % Please edit documentation in R/helper_program_paths.R
 \name{helper_program_paths_detect}
 \alias{helper_program_paths_detect}
-\title{Helper: Find Praat and ELAN at their usual places}
+\title{Helper: Find Praat, ELAN and Rubber Band at their usual places}
 \usage{
 helper_program_paths_detect()
 }
@@ -12,10 +12,12 @@ Invisibly, a data frame with one row per option: \code{option},
 call) and \code{changed} (logical).
 }
 \description{
-Fills the options \code{act.path.praat} and \code{act.path.elan} with the
-programs found at the usual installation places: on macOS
-\code{/Applications} and \code{~/Applications}, on Windows the program
-folders, elsewhere \code{/opt}, the home folder and the search path. When
+Fills the options \code{act.path.praat}, \code{act.path.elan} and
+\code{act.path.rubberband} with the programs found at the usual installation
+places: Praat and ELAN on macOS in \code{/Applications} and
+\code{~/Applications}, on Windows in the program folders, elsewhere in
+\code{/opt}, the home folder and the search path; the command line program
+Rubber Band on the search path and on macOS in the Homebrew folders. When
 several ELAN versions are installed side by side (\code{ELAN_6.7},
 \code{ELAN_7.1}), the newest one is taken.
 }

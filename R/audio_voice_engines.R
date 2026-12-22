@@ -217,17 +217,13 @@
 
 # ===== RUBBER BAND =====
 
+# a set option counts alone: it must not silently give way to another program
 .audio_voice_rubberband_path <- function() {
 	path <- getOption("act.path.rubberband", "")
-	if (length(path) == 1 && !is.na(path) && nzchar(path)) {
-		return(if (file.exists(path) && !dir.exists(path)) path else "")
-	}
-	found <- unname(Sys.which("rubberband"))
-	if (nzchar(found)) return(found)
-	# R started from an application does not see the Homebrew folders
-	known <- c("/opt/homebrew/bin/rubberband", "/usr/local/bin/rubberband")
-	known <- known[file.exists(known)]
-	if (length(known)) known[1] else ""
+	set <- is.character(path) && length(path) == 1 && !is.na(path) && nzchar(path)
+	candidates <- if (set) path else .act_program_candidates_rubberband()
+	found <- candidates[nzchar(candidates) & file.exists(candidates) & !dir.exists(candidates)]
+	if (length(found)) found[1] else ""
 }
 
 # timbre is moved by ffmpeg (which moves the pitch with it), then Rubber Band

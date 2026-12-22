@@ -1,9 +1,11 @@
-#' Helper: Find Praat and ELAN at their usual places
+#' Helper: Find Praat, ELAN and Rubber Band at their usual places
 #'
-#' Fills the options \code{act.path.praat} and \code{act.path.elan} with the
-#' programs found at the usual installation places: on macOS
-#' \code{/Applications} and \code{~/Applications}, on Windows the program
-#' folders, elsewhere \code{/opt}, the home folder and the search path. When
+#' Fills the options \code{act.path.praat}, \code{act.path.elan} and
+#' \code{act.path.rubberband} with the programs found at the usual installation
+#' places: Praat and ELAN on macOS in \code{/Applications} and
+#' \code{~/Applications}, on Windows in the program folders, elsewhere in
+#' \code{/opt}, the home folder and the search path; the command line program
+#' Rubber Band on the search path and on macOS in the Homebrew folders. When
 #' several ELAN versions are installed side by side (\code{ELAN_6.7},
 #' \code{ELAN_7.1}), the newest one is taken.
 #'
@@ -24,7 +26,8 @@
 helper_program_paths_detect <- function() {
 	targets <- list(
 		act.path.praat = .act_program_candidates_praat,
-		act.path.elan  = .act_program_candidates_elan
+		act.path.elan  = .act_program_candidates_elan,
+		act.path.rubberband = .act_program_candidates_rubberband
 	)
 	before <- character(0)
 	after  <- character(0)
@@ -49,7 +52,7 @@ helper_program_paths_detect <- function() {
 						 stringsAsFactors = FALSE))
 }
 
-# ===== PROGRAM PATHS (Praat, ELAN) =====
+# ===== PROGRAM PATHS (Praat, ELAN, Rubber Band) =====
 
 # Called at package load when the options are empty or point nowhere, so
 # "open in Praat/ELAN" works without configuration. A path set later (e.g. by
@@ -89,6 +92,17 @@ helper_program_paths_detect <- function() {
 	parsed   <- suppressWarnings(numeric_version(ifelse(is.na(versions), "0", versions), strict = FALSE))
 	paths[order(parsed, decreasing = TRUE)]
 }
+
+.act_program_candidates_rubberband <- function() {
+	path <- getOption("act.path.rubberband", "")
+	set <- if (is.character(path) && length(path) == 1 && !is.na(path) && nzchar(path)) path
+	# R started from an application does not see the Homebrew folders
+	homebrew <- if (identical(Sys.info()[["sysname"]], "Darwin")) file.path(.act_program_folders_homebrew(), "rubberband")
+	# on Windows it is a program unpacked anywhere: only the search path finds it
+	c(set, unname(Sys.which("rubberband")), homebrew)
+}
+
+.act_program_folders_homebrew <- function() c("/opt/homebrew/bin", "/usr/local/bin")
 
 .act_program_roots_windows <- function() {
 	roots <- c(Sys.getenv("ProgramFiles"), Sys.getenv("ProgramFiles(x86)"), Sys.getenv("LOCALAPPDATA"),
