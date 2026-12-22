@@ -141,6 +141,10 @@ the source is therefore addressed as \code{[0:a]} as usual - it is
 rewritten to the sound input.
 }
 \details{
+Sound encoded with the AAC encoder of FFmpeg gets noise of one step of 16
+bit samples as the last filter (the same in every run): without it the
+encoder does not end on some short sounds in digital silence.
+
 With the option \code{act.ffmpeg.video.exact_timing} (default
 \code{TRUE}) an encoded clip with sound is written with
 \code{-avoid_negative_ts disabled}: the AAC encoder starts the sound at a

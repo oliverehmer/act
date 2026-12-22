@@ -52,7 +52,8 @@ does). Without filter, a wav/aif from a source of the same format and an
 mp3 from an mp3 are copied as they are; otherwise a wav/aif is written with
 the bit depth and sample rate of the source, mp3 and m4a are encoded with
 \code{act.ffmpeg.audio.bitrate}. A source without sound track is refused
-with an error.
+with an error. An m4a gets noise of one step of 16 bit samples as the last
+filter, see \link{helper_ffmpeg_args_clip}.
 }
 \examples{
 act::helper_ffmpeg_args_audio(output = "cut.wav", input = "sound.wav",

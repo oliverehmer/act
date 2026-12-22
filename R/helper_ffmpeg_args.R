@@ -165,6 +165,10 @@ helper_ffmpeg_args <- function(output,
 #' the source is therefore addressed as \code{[0:a]} as usual - it is
 #' rewritten to the sound input.
 #'
+#' Sound encoded with the AAC encoder of FFmpeg gets noise of one step of 16
+#' bit samples as the last filter (the same in every run): without it the
+#' encoder does not end on some short sounds in digital silence.
+#'
 #' With the option \code{act.ffmpeg.video.exact_timing} (default
 #' \code{TRUE}) an encoded clip with sound is written with
 #' \code{-avoid_negative_ts disabled}: the AAC encoder starts the sound at a
@@ -353,13 +357,14 @@ helper_ffmpeg_args_clip <- function(output,
 	}
 	lead_af <- if (audio_lead > 0)
 		sprintf("atrim=start=%s,asetpts=PTS-STARTPTS", .ffmpeg_seconds(audio_lead)) else NULL
+	dither_af <- if (audio_aac) .ffmpeg_audio_dither() else NULL
 
 	trim_vf  <- if (!is.null(seek_out))
 		sprintf("trim=start=%s,setpts=PTS-STARTPTS", .ffmpeg_seconds(seek_out)) else NULL
 	scale_vf <- .ffmpeg_scale_filter(maxHeight, maxWidth)
 	audio_label <- sprintf("[%d:a]", audio_idx)
 
-	af <- c(audioFilter, lead_af)
+	af <- c(audioFilter, lead_af, dither_af)
 	af <- if (length(af)) paste(af, collapse = ",") else NULL
 	if (isTRUE(videoCodecCopy)) {
 		args <- c(args, "-map", "0:v:0", if (isTRUE(withAudio)) c("-map", paste0(audio_idx, ":a?")) else "-an", "-c:v", "copy")
@@ -375,7 +380,7 @@ helper_ffmpeg_args_clip <- function(output,
 			}
 			amap <- audioMap
 			if (!is.null(amap) && !is.null(lead_af)) {
-				fc <- paste0(fc, ";", amap, lead_af, "[alead]")
+				fc <- paste0(fc, ";", amap, paste(c(lead_af, dither_af), collapse = ","), "[alead]")
 				amap <- "[alead]"
 			}
 			args <- c(args, "-filter_complex", fc, "-map", vmap)
@@ -389,6 +394,8 @@ helper_ffmpeg_args_clip <- function(output,
 			args <- c(args, "-an")
 		} else if (!is.null(amap)) {
 			args <- c(args, "-map", amap)
+			# a map without a filter graph; with a graph the dither is part of the graph
+			if (is.null(filterComplex) && !is.null(dither_af)) args <- c(args, "-af", dither_af)
 		} else {
 			args <- c(args, "-map", paste0(audio_idx, ":a?"))
 			if (!is.null(af)) args <- c(args, "-af", af)
@@ -420,7 +427,8 @@ helper_ffmpeg_args_clip <- function(output,
 #' mp3 from an mp3 are copied as they are; otherwise a wav/aif is written with
 #' the bit depth and sample rate of the source, mp3 and m4a are encoded with
 #' \code{act.ffmpeg.audio.bitrate}. A source without sound track is refused
-#' with an error.
+#' with an error. An m4a gets noise of one step of 16 bit samples as the last
+#' filter, see \link{helper_ffmpeg_args_clip}.
 #'
 #' @param output Character; path of the sound file (wav, aif, aiff, mp3 or m4a).
 #' @param input Character; path of the source.
@@ -477,11 +485,17 @@ helper_ffmpeg_args_audio <- function(output,
 	args <- c("-hide_banner", "-loglevel", "error",
 	          "-ss", .ffmpeg_seconds(max(0, as.numeric(startsec))), "-t", .ffmpeg_seconds(as.numeric(duration)),
 	          if (raw_line) helper_ffmpeg_input_flags(input), "-i", input, "-vn")
+	dither_af <- if (out_ext == "m4a") .ffmpeg_audio_dither() else NULL
 	if (!is.null(filterComplex)) {
+		if (!is.null(dither_af)) {
+			filterComplex <- paste0(filterComplex, ";", audioMap, dither_af, "[adither]")
+			audioMap <- "[adither]"
+		}
 		args <- c(args, "-filter_complex", filterComplex, "-map", audioMap)
 	} else {
 		args <- c(args, "-map", "0:a:0")
-		if (!is.null(audioFilter)) args <- c(args, "-af", audioFilter)
+		af <- c(audioFilter, dither_af)
+		if (length(af)) args <- c(args, "-af", paste(af, collapse = ","))
 	}
 	in_ext <- tolower(tools::file_ext(input))
 	same_family <- (out_ext %in% c("wav", "aif", "aiff") && .ffmpeg_audio_is_pcm(input) &&
@@ -631,6 +645,11 @@ helper_ffmpeg_input_flags <- function(filePath) {
 	s <- sub("0+$", "", s)
 	sub("\\.$", "", s)
 }
+
+# Noise of one step of the 16 bit samples, the last step before the AAC encoder of
+# ffmpeg: without it the encoder (9.1) runs for ever on some short sounds in digital
+# silence. The same noise in every run; no parentheses, so script lines stay simple
+.ffmpeg_audio_dither <- function() "aformat=sample_fmts=fltp,aresample=osf=s16:dither_method=triangular"
 
 .ffmpeg_scale_filter <- function(maxHeight, maxWidth = NULL) {
 	h <- if (is.null(maxHeight)) NA_integer_ else suppressWarnings(as.integer(maxHeight)[1])
