@@ -64,12 +64,12 @@
 
 .audio_voice_probe <- function(path) {
 	out <- processx::run(helper_ffprobe_path(), c("-v", "error", "-select_streams", "a:0",
-		"-show_entries", "stream=sample_rate,duration_ts", "-of", "default=noprint_wrappers=1", path))$stdout
-	found <- stringr::str_match(out, c("sample_rate=([0-9]+)", "duration_ts=([0-9]+)"))[, 2]
+		"-show_entries", "stream=sample_rate,duration_ts,channels", "-of", "default=noprint_wrappers=1", path))$stdout
+	found <- stringr::str_match(out, c("sample_rate=([0-9]+)", "duration_ts=([0-9]+)", "channels=([0-9]+)"))[, 2]
 	rate <- suppressWarnings(as.numeric(found[1]))
 	samples <- suppressWarnings(as.numeric(found[2]))
 	if (!isTRUE(rate > 0) || !isTRUE(samples > 0)) cli::cli_abort("The sound file holds no sound.")
-	list(rate = as.integer(rate), samples = as.integer(samples))
+	list(rate = as.integer(rate), samples = as.integer(samples), channels = as.integer(found[3]))
 }
 
 # ===== PRAAT =====
@@ -113,35 +113,67 @@
 }
 
 # The clip is made with several timbre factors and the sound moves from one
-# version to the next every 3 to 6 seconds (cross-fade 150 ms)
+# version to the next every 3 to 6 seconds (cross-fade 150 ms). One plan and one
+# set of weights for all channels, so they stay in step
 .audio_voice_timbre_wander <- function(input, output, factors, pitch, rate, seed, work) {
-	versions <- lapply(seq_along(factors), function(k) {
+	channels <- .audio_voice_probe(input)$channels
+	versions <- vapply(seq_along(factors), function(k) {
 		file <- file.path(work, sprintf("timbre%d.wav", k))
 		.audio_voice_praat_run("voice_disguise_factor.praat", input, file, c(factors[k], pitch, 1))
-		.audio_voice_read_pcm(file, rate, work)
-	})
-	n <- min(lengths(versions))
+		.audio_voice_to_pcm(file, rate, work)
+	}, character(1))
+	n <- min(file.size(versions)) %/% (2 * channels)
 	plan <- .audio_voice_random(seed, function() .audio_voice_wander_plan(n, length(factors), rate))
-	cuts <- plan$cuts
-	which_version <- plan$which_version
-	fade <- round(0.15 * rate)
-	ramp <- 0.5 - 0.5 * cos(pi * seq_len(fade) / fade)
-	out <- numeric(n)
-	for (k in seq_along(factors)) {
-		w <- numeric(n)
-		for (j in which(which_version == k)) {
-			a <- cuts[j] + 1
-			b <- cuts[j + 1]
-			w[a:b] <- 1
-			if (j > 1) w[a:min(n, a + fade - 1)] <- ramp[seq_len(min(n, a + fade - 1) - a + 1)]
-			if (j < length(which_version)) {
-				e <- min(n, b + fade)
-				if (e > b) w[(b + 1):e] <- 1 - ramp[seq_len(e - b)]
-			}
+	mixed <- tempfile("pcm", tmpdir = work, fileext = ".raw")
+	on.exit(unlink(c(versions, mixed)))
+	.audio_voice_wander_mix(versions, mixed, plan, n, channels, round(0.15 * rate))
+	.audio_voice_from_pcm(mixed, output, rate, channels)
+}
+
+# block by block, so the memory does not grow with the length
+.audio_voice_wander_mix <- function(versions, mixed, plan, n, channels, fade) {
+	connections <- list()
+	on.exit(for (connection in connections) close(connection))
+	for (path in versions) connections <- c(connections, list(file(path, "rb")))
+	target <- file(mixed, "wb")
+	connections <- c(connections, list(target))
+	from <- 1
+	while (from <= n) {
+		to <- min(n, from + .audio_voice_block() - 1)
+		out <- matrix(0, channels, to - from + 1)
+		for (k in seq_along(versions)) {
+			w <- .audio_voice_wander_weights(plan, k, from, to, n, fade)
+			out <- out + rep(w, each = channels) * .audio_voice_read_pcm(connections[[k]], channels, to - from + 1)
 		}
-		out <- out + w * versions[[k]][seq_len(n)]
+		.audio_voice_write_pcm(out, target)
+		from <- to + 1
 	}
-	.audio_voice_write_pcm(out, output, rate, work)
+}
+
+# the weights of version k for the samples from .. to of the whole sound
+.audio_voice_wander_weights <- function(plan, k, from, to, n, fade) {
+	ramp <- 0.5 - 0.5 * cos(pi * seq_len(fade) / fade)
+	w <- numeric(to - from + 1)
+	for (j in which(plan$which_version == k)) {
+		a <- plan$cuts[j] + 1
+		b <- plan$cuts[j + 1]
+		w[.audio_voice_overlap(a, b, from, to) - from + 1] <- 1
+		if (j > 1) {
+			at <- .audio_voice_overlap(a, min(n, a + fade - 1), from, to)
+			w[at - from + 1] <- ramp[at - a + 1]
+		}
+		if (j < length(plan$which_version)) {
+			at <- .audio_voice_overlap(b + 1, min(n, b + fade), from, to)
+			w[at - from + 1] <- 1 - ramp[at - b]
+		}
+	}
+	w
+}
+
+.audio_voice_overlap <- function(low, high, from, to) {
+	low <- max(low, from)
+	high <- min(high, to)
+	if (low <= high) low:high else integer(0)
 }
 
 .audio_voice_wander_plan <- function(n, n_factors, rate) {
@@ -157,18 +189,30 @@
 	list(cuts = cuts, which_version = which_version)
 }
 
-.audio_voice_read_pcm <- function(path, rate, work) {
+# ===== RAW PCM =====
+
+# samples per channel handled at a time
+.audio_voice_block <- function() 2^17
+
+# 16 bit samples, the channels interleaved as in the source
+.audio_voice_to_pcm <- function(path, rate, work) {
 	raw <- tempfile("pcm", tmpdir = work, fileext = ".raw")
-	on.exit(unlink(raw))
-	.audio_voice_ffmpeg(c("-i", path, "-ac", "1", "-ar", as.character(rate), "-f", "s16le"), raw)
-	readBin(raw, integer(), n = file.info(raw)$size / 2, size = 2, signed = TRUE) / 32768
+	.audio_voice_ffmpeg(c("-i", path, "-ar", as.character(rate), "-f", "s16le", "-c:a", "pcm_s16le"), raw)
+	raw
 }
 
-.audio_voice_write_pcm <- function(x, path, rate, work) {
-	raw <- tempfile("pcm", tmpdir = work, fileext = ".raw")
-	on.exit(unlink(raw))
-	writeBin(as.integer(round(pmax(-1, pmin(1, x)) * 32767)), raw, size = 2)
-	.audio_voice_ffmpeg(c("-f", "s16le", "-ar", as.character(rate), "-ac", "1", "-i", raw, "-c:a", "pcm_s16le"), path)
+.audio_voice_from_pcm <- function(raw, path, rate, channels) {
+	.audio_voice_ffmpeg(c("-f", "s16le", "-ar", as.character(rate), "-ac", as.character(channels), "-i", raw, "-c:a", "pcm_s16le"), path)
+}
+
+# one row per channel
+.audio_voice_read_pcm <- function(connection, channels, samples) {
+	x <- readBin(connection, integer(), n = samples * channels, size = 2, signed = TRUE)
+	matrix(x / 32768, nrow = channels)
+}
+
+.audio_voice_write_pcm <- function(x, connection) {
+	writeBin(as.integer(round(pmax(-1, pmin(1, x)) * 32767)), connection, size = 2)
 }
 
 # ===== RUBBER BAND =====
@@ -204,10 +248,69 @@
 
 # ===== MCADAMS =====
 
+# Every channel on its own, at 16 kHz
 .audio_voice_mcadams_file <- function(input, output, alpha, rate, work = dirname(output)) {
-	x <- .audio_voice_read_pcm(input, 16000, work)
-	if (length(x) < 320) cli::cli_abort("The sound is too short for this method (less than 20 ms).")
-	.audio_voice_write_pcm(.audio_voice_mcadams(x, alpha), output, 16000, work)
+	channels <- .audio_voice_probe(input)$channels
+	source_raw <- .audio_voice_to_pcm(input, 16000, work)
+	on.exit(unlink(source_raw))
+	samples <- file.size(source_raw) %/% (2 * channels)
+	if (samples < 320) cli::cli_abort("The sound is too short for this method (less than 20 ms).")
+	unscaled <- tempfile("pcm", tmpdir = work, fileext = ".dbl")
+	scaled <- tempfile("pcm", tmpdir = work, fileext = ".raw")
+	on.exit(unlink(c(unscaled, scaled)), add = TRUE)
+	power <- .audio_voice_mcadams_pass(source_raw, unscaled, alpha, channels)
+	# the loudness of the whole channel is restored, so it is known only after a first pass
+	gain <- sqrt((power$input / samples) / pmax(power$output / samples, 1e-12))
+	.audio_voice_scale_pcm(unscaled, scaled, gain)
+	.audio_voice_from_pcm(scaled, output, 16000, channels)
+}
+
+# writes the unscaled result as doubles and returns the sums of squares per channel
+.audio_voice_mcadams_pass <- function(source_raw, unscaled, alpha, channels) {
+	source_connection <- file(source_raw, "rb")
+	on.exit(close(source_connection))
+	target <- file(unscaled, "wb")
+	on.exit(close(target), add = TRUE)
+	frame <- 320
+	hop <- frame %/% 2
+	block <- .audio_voice_block()
+	power_input <- numeric(channels)
+	power_output <- numeric(channels)
+	x <- matrix(0, channels, 0)
+	out <- matrix(0, channels, 0)
+	repeat {
+		chunk <- .audio_voice_read_pcm(source_connection, channels, block)
+		last <- ncol(chunk) < block
+		power_input <- power_input + rowSums(chunk^2)
+		x <- cbind(x, chunk)
+		out <- cbind(out, matrix(0, channels, ncol(chunk)))
+		frames <- if (ncol(x) >= frame) (ncol(x) - frame) %/% hop + 1 else 0
+		for (channel in seq_len(channels)) {
+			out[channel, ] <- .audio_voice_mcadams(x[channel, ], out[channel, ], (seq_len(frames) - 1) * hop + 1, alpha)
+		}
+		# what no later frame can reach is finished; the rest is carried over
+		done <- if (last) ncol(x) else frames * hop
+		finished <- out[, seq_len(done), drop = FALSE]
+		power_output <- power_output + rowSums(finished^2)
+		writeBin(as.vector(finished), target)
+		if (last) break
+		keep <- seq_len(ncol(x) - done) + done
+		x <- x[, keep, drop = FALSE]
+		out <- out[, keep, drop = FALSE]
+	}
+	list(input = power_input, output = power_output)
+}
+
+.audio_voice_scale_pcm <- function(unscaled, scaled, gain) {
+	source_connection <- file(unscaled, "rb")
+	on.exit(close(source_connection))
+	target <- file(scaled, "wb")
+	on.exit(close(target), add = TRUE)
+	repeat {
+		x <- readBin(source_connection, double(), n = .audio_voice_block() * length(gain))
+		if (!length(x)) break
+		.audio_voice_write_pcm(matrix(x, nrow = length(gain)) * gain, target)
+	}
 }
 
 .audio_voice_poly_from_roots <- function(z) {
@@ -217,13 +320,12 @@
 }
 
 # McAdams transformation: per frame the angles of the LPC poles are raised to the
-# power alpha (the formants move non-linearly), the residual drives the new filter
-.audio_voice_mcadams <- function(x, alpha = 0.8, rate = 16000, order = 20, win_s = 0.02) {
+# power alpha (the formants move non-linearly), the residual drives the new filter.
+# The frames starting at `starts` are added to `out`
+.audio_voice_mcadams <- function(x, out, starts, alpha = 0.8, rate = 16000, order = 20, win_s = 0.02) {
 	n <- round(win_s * rate)
-	hop <- n %/% 2
 	w <- sin(pi * (seq_len(n) - 0.5) / n)
-	out <- numeric(length(x))
-	for (s in seq(1, length(x) - n + 1, by = hop)) {
+	for (s in starts) {
 		fr <- x[s:(s + n - 1)] * w
 		if (sum(fr^2) < 1e-8) next
 		r <- stats::acf(fr, lag.max = order, type = "covariance", plot = FALSE, demean = FALSE)$acf[, 1, 1]
@@ -242,5 +344,5 @@
 		if (any(!is.finite(y))) y <- fr
 		out[s:(s + n - 1)] <- out[s:(s + n - 1)] + y * w
 	}
-	out * sqrt(mean(x^2) / max(mean(out^2), 1e-12))
+	out
 }

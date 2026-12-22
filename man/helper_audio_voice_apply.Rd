@@ -22,7 +22,7 @@ error of class \code{act_voice_tool_missing}.
 Applies the steps of a voice specification (see
 \link{helper_audio_voice_check}) to a sound file and writes a WAV (16 bit)
 with exactly the same number of samples and the same sample rate as the
-input. The mcadams and wtimbre methods write one channel. Wandering methods
+input. Every method keeps the number of channels. Wandering methods
 draw their random curves anew in every run; they are not written anywhere.
 }
 \details{
