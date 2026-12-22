@@ -990,6 +990,8 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 			while (first > 1L && graphemes[first - 1L] %in% anchor_chars) first <- first - 1L
 			last <- index
 			while (last < length(graphemes) && graphemes[last + 1L] %in% anchor_chars) last <- last + 1L
+			# a mark that ends the row would stand alone on the new line
+			if (last == length(graphemes) || all(graphemes[(last + 1L):length(graphemes)] == " ")) next
 			split <- NULL
 			if (isTRUE(closing_first)) {
 				split <- .cluster_closing_first(ann, mm_matches, merge_map, main_row,
@@ -2951,6 +2953,11 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 								change <- list(kind = "word", at = word_at)
 								break
 							}
+							# no head to split off: the whole utterance goes down, its latch sign with it
+							if (utterance >= 2L && !opens_overlap) {
+								change <- list(kind = "break", utterance = utterance)
+								break
+							}
 						}
 						if (nchar(text) > limit - col + 1L && nchar(text) <= limit - pad &&
 								.plain_may_break(cache$lines[line], col, pad, utterances$content[utterance], skip, utterance,
@@ -2991,12 +2998,10 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 				}
 				if (identical(previous_line, line) && previous_end + 1L > col - 1L) {
 					missing <- previous_end + 1L - (col - 1L)
-					# a wide hole in the talk reads like a silence or an overlap
-					# shift (measured 2026-12-06: most holes 1-5 blanks, single
-					# ones 15-29): beyond a word's width the utterance begins a
-					# new line instead
-					change <- if (missing > 8L && !opens_overlap) list(kind = "break", utterance = utterance)
-					          else list(kind = "pad", utterance = utterance, n = missing)
+					# however wide the hole: the utterance stays on its line (user
+					# 22.12.2026; until then it began a new line beyond 8 blanks, which
+					# sent "perFECto." of 203_047 down from behind "vos queres LIder,")
+					change <- list(kind = "pad", utterance = utterance, n = missing)
 					break
 				}
 				wide <- .plain_part_wide(text, col, limit, pad)
@@ -8159,6 +8164,7 @@ compute_bracket_pairs <- function(ann) {
 
 apply_bracket_interna_padding <- function(ann, pairs) {
 	ann$text <- ann$content
+	ann$bracket_fill <- vector("list", nrow(ann))
 	if (nrow(pairs) == 0) return(ann)
 
 	nested_outer <- function(row, occurrence) {
@@ -8183,9 +8189,11 @@ apply_bracket_interna_padding <- function(ann, pairs) {
 		if (difference > 0) {
 			ann$text[i] <- pad_bracket_segment(ann$text[i], seg_i, difference,
 			                                   ann$filler_inside[i])
+			ann$bracket_fill[[i]][as.character(pairs$i_occurrence[p])] <- difference
 		} else if (difference < 0) {
 			ann$text[j] <- pad_bracket_segment(ann$text[j], seg_j, abs(difference),
 			                                   ann$filler_inside[j])
+			ann$bracket_fill[[j]][as.character(pairs$j_occurrence[p])] <- abs(difference)
 		}
 	}
 	ann
@@ -9450,6 +9458,20 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			graphemes <- helper_text_graphemes_split(ann$text[main_row])
 			span_idx <- seq(a$index[1] + 1L, b$index[1] - 1L)
 			is_fill <- graphemes %in% c(" ", "_")
+			# the blanks that made a pair of overlap brackets equally wide are not fill of a span
+			bracket_no <- cumsum(graphemes == "[")
+			in_bracket <- bracket_no - cumsum(graphemes == "]") > 0L
+			pair_fill <- if (is.null(ann$bracket_fill)) NULL else ann$bracket_fill[[main_row]]
+			plain <- helper_text_graphemes_split(ann$content[main_row])
+			plain_no <- cumsum(plain == "[")
+			plain_in <- plain_no - cumsum(plain == "]") > 0L
+			taken_in <- integer(0)
+			bracket_cap <- function(run_start_idx) {
+				k <- bracket_no[run_start_idx]
+				if (!in_bracket[run_start_idx] || is.null(pair_fill) || is.na(pair_fill[as.character(k)])) return(Inf)
+				max(0L, sum(is_fill & in_bracket & bracket_no == k) - sum(taken_in == k) -
+				        sum(plain %in% c(" ", "_") & plain_in & plain_no == k) - pair_fill[[as.character(k)]])
+			}
 			# Fill left of ANOTHER span's closing symbol is load-bearing:
 			# removing it pulls that symbol left of its description end.
 			# Each run may only shrink by the smallest surplus of every
@@ -9511,9 +9533,10 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 					}
 					keep_min <- if (side_free(before, after)) 0L else 1L
 					take <- min(surplus, run_len - keep_min,
-					            other_span_cap(run_start))
+					            other_span_cap(run_start), bracket_cap(run_start))
 					if (take > 0L) {
 						drop <- c(drop, seq(run_start, length.out = take))
+						if (in_bracket[run_start]) taken_in <- c(taken_in, rep(bracket_no[run_start], take))
 						surplus <- surplus - take
 					}
 					run_start <- NA_integer_
