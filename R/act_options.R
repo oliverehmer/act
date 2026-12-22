@@ -27,6 +27,12 @@
 		description = "Path to ELAN executable",
 		type        = "path"
 	),
+	act.path.rubberband = list(
+		value       = "",
+		group       = "path",
+		description = "Path to the rubberband program (voice disguise); empty = the program on the search path",
+		type        = "path"
+	),
 	act.path.ffmpeg = list(
 		value       = "ffmpeg",
 		group       = "path",

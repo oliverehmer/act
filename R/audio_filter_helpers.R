@@ -228,6 +228,14 @@ helper_audio_filter_build <- function(
 }
 
 .audio_distort_filter <- function(distort) {
+	parts <- .audio_distort_parts(distort)
+	if (length(parts) == 0) return("")
+	paste(c(parts, "aresample=44100"), collapse = ",")
+}
+
+# the filters of the switched-on effects without the closing resample, so a
+# caller that holds another rate can use them
+.audio_distort_parts <- function(distort) {
 	d <- distort %||% list()
 	parts <- character(0)
 	if (isTRUE(d$pitch$on)) {
@@ -248,6 +256,5 @@ helper_audio_filter_build <- function(
 	}
 	if (isTRUE(d$flanger$on))
 		parts <- c(parts, sprintf("flanger=depth=%.2f", 2 + (d$flanger$intensity %||% 0.5) * 8))
-	if (length(parts) == 0) return("")
-	paste(c(parts, "aresample=44100"), collapse = ",")
+	parts
 }
