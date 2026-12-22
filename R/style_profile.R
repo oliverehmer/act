@@ -326,7 +326,8 @@ helper_style_video <- function(style, tierNames) {
 		                symbol.merge = TRUE, tolerance.point = 0.2,
 		                tolerance.gesture = 0.5, fill = "-", block.height = 2,
 		                min.description = 10, max.span.blocks = 3,
-		                fig.replace = TRUE, layer.rows = "person"),
+		                fig.replace = TRUE, layer.rows = "person",
+		                span.reference = TRUE, figure.caption = ""),
 		styles = list()
 	)
 }
@@ -443,7 +444,9 @@ helper_style_video <- function(style, tierNames) {
 		min.description = .style_num(v[["min.description"]], d$advanced$min.description),
 		max.span.blocks = .style_num(v[["max.span.blocks"]], d$advanced$max.span.blocks),
 		fig.replace = .style_lgl(v[["fig.replace"]], d$advanced$fig.replace),
-		layer.rows = .style_chr(v[["layer.rows"]], d$advanced$layer.rows))
+		layer.rows = .style_chr(v[["layer.rows"]], d$advanced$layer.rows),
+		span.reference = .style_lgl(v[["span.reference"]], d$advanced$span.reference),
+		figure.caption = .style_chr(v[["figure.caption"]], d$advanced$figure.caption))
 	profile$styles <- lapply(profile[["styles"]], .style_normalize_style)
 	profile$styles.order <- NULL
 	profile$styles.remove <- NULL

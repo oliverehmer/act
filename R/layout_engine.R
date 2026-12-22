@@ -180,7 +180,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	} else {
 		# every annotation begins a line of its own: a break typed at its edge is
 		# done already, and it would hide a mark there from its partner
-		ann$content <- .edge_breaks_dropped(ann$content, mm_anchor_chars)
+		ann$content[ann$is_main %in% TRUE] <- .edge_breaks_dropped(ann$content[ann$is_main %in% TRUE], mm_anchor_chars)
 		# GAT exception (user decision 2026-08-17): consecutive verbal
 		# annotations made of nothing but pauses and symbols share a line.
 		ann <- concatenate_mondada_rows(ann, mm_anchor_chars,
@@ -6028,9 +6028,12 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
 		# 2026-08-14).
 		if (identical(primary$domain, "multimodal") && tail_length > 0 &&
 		    !identical(primary$type, "point") &&
-		    is.finite(width) && (width - anchor_col) < 2L &&
+		    is.finite(width) && ((width - anchor_col) < 2L || isTRUE(state$break_typed)) &&
 		    all(is.na(token_anchors$target_col) |
 		        offsets <= offsets[primary_idx])) {
+			if (isTRUE(state$break_typed) && offsets[primary_idx] > 1L && all(token_g[seq_len(offsets[primary_idx] - 1L)] == fill_char)) {
+				drop <- offsets[primary_idx] - 1L; token_g <- token_g[-seq_len(drop)]; offsets <- offsets - drop
+			}
 			if (line_has_content()) {
 				finalize_line(continued = FALSE, restart_prefix = TRUE)
 			}
@@ -6096,6 +6099,7 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
 		token <- tokens[[token_index]]
 		state$has_more <- token_index < length(tokens)
 		if (token$type == "break") {
+			state$break_typed <- TRUE
 			if (line_has_content() || length(state$lines) > 0) {
 				finalize_line(continued = TRUE)
 			}
@@ -6161,6 +6165,7 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
 			} else {
 				emit_plain(token$graphemes)
 			}
+			state$break_typed <- FALSE
 		}
 	}
 	finalize_line(continued = FALSE)
@@ -7180,6 +7185,34 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE) {
 			}
 		}
 	}
+	if (length(rows_list) > 0) {
+		main_keys <- vapply(rows_list, function(x) paste(x$main_row, x$char, x$main_occurrence), character(1))
+		for (b in seq_along(rows_list)) {
+			opening <- rows_list[[b]]
+			if (identical(ann$align_mode[opening$layer_row], "point")) next
+			shared <- vapply(seq_along(rows_list), function(o) o != b && main_keys[o] == main_keys[b] && ((rows_list[[o]]$layer_row != opening$layer_row && opening$layer_occurrence == 1L) ||
+				(rows_list[[o]]$layer_row == opening$layer_row && rows_list[[o]]$layer_occurrence == opening$layer_occurrence - 1L)), logical(1))
+			if (!any(shared)) next
+			own <- which(vapply(rows_list, function(y) y$layer_row == opening$layer_row && y$char == opening$char &&
+				y$layer_occurrence == opening$layer_occurrence + 1L, logical(1)))
+			if (length(own) != 1L) next
+			closing <- rows_list[[own]]
+			layer_marks <- symbol_times(opening$layer_row, opening$char)
+			open_time <- layer_marks$time[layer_marks$occurrence == opening$layer_occurrence][1]
+			if (is.na(open_time)) next
+			if (closing$main_row == opening$main_row) next
+			marks_there <- symbol_times(closing$main_row, opening$char)
+			if (is.null(marks_there)) next
+			close_time <- marks_there$time[marks_there$occurrence == closing$main_occurrence][1]
+			free <- marks_there[!(paste(closing$main_row, marks_there$char, marks_there$occurrence) %in% main_keys) &
+				marks_there$time < close_time & abs(marks_there$time - open_time) <= 0.15, , drop = FALSE]
+			if (nrow(free) == 0L) next
+			pick <- free[which.min(abs(free$time - open_time)), , drop = FALSE]
+			rows_list[[b]]$main_row <- closing$main_row
+			rows_list[[b]]$main_occurrence <- pick$occurrence
+			main_keys[b] <- paste(closing$main_row, opening$char, pick$occurrence)
+		}
+	}
 	result_frame <- if (length(rows_list) == 0) {
 		empty
 	} else {
@@ -8073,6 +8106,8 @@ compute_bracket_pairs <- function(ann) {
 			}
 		} else {
 			bracket_time_j <- u$bracket_times[1]
+			# a bracket that already is the origin of an overlap is no follower of a later one
+			if (!is.na(claim_time[[j]][u$occ_sequence[1]])) next
 			best <- find_best(j, u$start, bracket_time_j, character(0),
 			                  allow_consumed = FALSE,
 			                  simultaneous_only = FALSE)
@@ -8089,7 +8124,7 @@ compute_bracket_pairs <- function(ann) {
 			       (1L + m) <= length(u$occ_sequence) &&
 			       !j_consumed[[j]][u$occ_sequence[1L + m]]) {
 				add_pair(best[1], best[2] + m, j, u$occ_sequence[1L + m],
-				         bracket_time_j)
+				         u$bracket_times[1L + m])
 				m <- m + 1L
 			}
 		}
@@ -8184,6 +8219,9 @@ apply_bracket_interna_padding <- function(ann, pairs) {
 		seg_i <- extract_bracket_segment(ann$text[i], pairs$i_occurrence[p])
 		seg_j <- extract_bracket_segment(ann$text[j], pairs$j_occurrence[p])
 		if (is.null(seg_i) || is.null(seg_j)) next
+		nested_i <- stringr::str_detect(seg_i$content, "^\\[+[^\\[]+\\[")
+		nested_j <- stringr::str_detect(seg_j$content, "^\\[+[^\\[]+\\[")
+		if (nested_i && nested_j) next
 
 		difference <- seg_j$length - seg_i$length
 		if (difference > 0) {
@@ -9321,6 +9359,14 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 	}, integer(1))
 	spans <- spans[keep_max, , drop = FALSE]
 
+	# a description that prints as a rectangle keeps its form
+	as_rectangle <- function(main_row, mark) {
+		rows <- unique(mm_matches$layer_row[mm_matches$main_row == main_row & mm_matches$char == mark])
+		if (length(rows) == 0L) return(FALSE)
+		signs <- if (is.null(ann$rect_sign_lines)) rep(NA_integer_, length(rows)) else ann$rect_sign_lines[rows]
+		automatic <- as.integer(getOption("act.layout.rectangle.max.lines", 1L)) >= 2L
+		any(ifelse(is.na(signs), automatic, signs >= 2L))
+	}
 	# ---- phase 2: widen or shrink each span on the main row ----
 	text_before <- ann$text
 	for (sp in seq_len(nrow(spans))) {
@@ -9548,6 +9594,48 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			}
 			next
 		}
+		if (!isTRUE(attr(available, "same_line")) && !is.null(preliminary) && is.finite(text_body_width)) {
+			cache <- preliminary[[main_row]]
+			if (as_rectangle(main_row, spans$char_a[sp]) || is.null(cache) || is.na(spans$description[sp])) next
+			hit_a <- cache$positions[cache$positions$char == spans$char_a[sp] &
+			                         cache$positions$occurrence == spans$occurrence_a[sp], , drop = FALSE]
+			hit_b <- cache$positions[cache$positions$char == spans$char_b[sp] &
+			                         cache$positions$occurrence == spans$occurrence_b[sp], , drop = FALSE]
+			if (nrow(hit_a) == 0 || nrow(hit_b) == 0 || hit_b$line[1] != hit_a$line[1] + 1L) next
+			prefix_width <- nchar(ann$prefix_cont[main_row])
+			# the opening line takes the words that fit, the rest resumes below
+			words <- strsplit(stringr::str_squish(spans$description[sp]), " ", fixed = TRUE)[[1]]
+			first <- sum(cumsum(nchar(words) + 1L) - 1L <= text_body_width - hit_a$col[1] - 2L)
+			if (first == 0L || first == length(words)) next
+			insert_n <- prefix_width + nchar(paste(words[-seq_len(first)], collapse = " ")) + 1L - hit_b$col[1]
+			if (insert_n <= 0L || insert_n > 12L) next
+			graphemes <- helper_text_graphemes_split(ann$text[main_row])
+			# first character of the printed line that holds the closing mark
+			line_start <- b$index[1] - (hit_b$col[1] - prefix_width - 1L)
+			word_start <- line_start
+			while (line_start - word_start < insert_n) {
+				step <- word_start - 2L
+				while (step > a$index[1] && graphemes[step] != " ") step <- step - 1L
+				if (step <= a$index[1]) { word_start <- NA_integer_; break }
+				word_start <- step + 1L
+			}
+			moved <- if (is.na(word_start)) character(0) else graphemes[word_start:(line_start - 1L)]
+			# the word comes down only when it leaves at most two fill characters (user 22.12.2026)
+			if (length(moved) > 0L && length(moved) - insert_n <= 2L &&
+			    !any(moved %in% c(all_anchor_chars, HARD_BREAK_CHAR, "[", "]")) &&
+			    nchar(cache$lines[hit_b$line[1]]) + length(moved) <= text_body_width) {
+				graphemes <- append(graphemes, HARD_BREAK_CHAR, after = word_start - 1L)
+			} else {
+				# otherwise blanks in front of the word that holds the closing mark
+				if (nchar(cache$lines[hit_b$line[1]]) + insert_n > text_body_width) next
+				insert_at <- b$index[1] - 1L
+				while (insert_at > a$index[1] && graphemes[insert_at] != " ") insert_at <- insert_at - 1L
+				if (insert_at <= a$index[1] || graphemes[insert_at] != " ") next
+				graphemes <- append(graphemes, rep(" ", insert_n), after = insert_at)
+			}
+			ann$text[main_row] <- paste(graphemes, collapse = "")
+			next
+		}
 		if (needed <= available) next
 		# Widening is EXACT only when both symbols sit on one rendered
 		# line. Across a line break, inserting pushes the closing symbol
@@ -9563,7 +9651,20 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 		close_col <- attr(available, "close_col")
 		if (isTRUE(attr(available, "same_line")) && !is.null(close_col) &&
 		    is.finite(text_body_width) &&
-		    close_col + (needed - available) > text_body_width) next
+		    close_col + (needed - available) > text_body_width) {
+			prefix_width <- nchar(ann$prefix_cont[main_row])
+			graphemes <- helper_text_graphemes_split(ann$text[main_row])
+			at <- a$index[1]
+			# never inside a word: the whole word with its marks comes down
+			while (at > 1L && graphemes[at - 1L] != " ") at <- at - 1L
+			if (!as_rectangle(main_row, spans$char_a[sp]) && prefix_width + needed + 1L <= text_body_width && at > 1L &&
+			    !any(graphemes[seq_len(at - 1L)][max(1L, at - 2L):(at - 1L)] == HARD_BREAK_CHAR) &&
+			    !all(graphemes[seq_len(at - 1L)] == " ")) {
+				graphemes <- append(graphemes, HARD_BREAK_CHAR, after = at - 1L)
+				ann$text[main_row] <- paste(graphemes, collapse = "")
+			}
+			next
+		}
 
 		graphemes <- helper_text_graphemes_split(ann$text[main_row])
 		insert_at <- b$index[1] - 1L
@@ -9749,7 +9850,7 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 		typed <- left - 1L + which(verbal[left:right] == HARD_BREAK_CHAR)
 		if (!layer_break && length(typed) == 0L) next
 		# nothing follows in the turn: the mark would stand alone on its line (203_047, "*releases LH from StuF*")
-		if (right >= length(verbal)) next
+		if (right >= length(verbal) || all(verbal[(right + 1L):length(verbal)] %in% c("]", " "))) next
 		if (!is_seam) {
 			# no description ends here: the verbal line breaks in front of the cluster, never inside a word
 			if (length(typed) > 0L) next
@@ -10657,6 +10758,23 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 		}
 	}
 
+	bracket_marks <- setdiff(unique(unlist(strsplit(paste(align_char_union, collapse = ""), ""))), c("[", "]", " ", ""))
+	if (length(bracket_marks) > 0L) {
+		mark_class <- paste0("[", paste0("\\Q", bracket_marks, "\\E", collapse = ""), "]+")
+		main_rows <- which(ann$format.is.main & !is.na(ann$content_render))
+		ann$content_render[main_rows] <- stringr::str_replace_all(ann$content_render[main_rows],
+			paste0("(\\]+)(", mark_class, ")(?= |$)"), "\\2\\1")
+		ann$content_render[main_rows] <- stringr::str_replace_all(ann$content_render[main_rows],
+			paste0("(?<=^| )(", mark_class, ")(\\[+)"), "\\2\\1")
+	}
+	if (length(bracket_marks) > 0L) {
+		one_mark <- paste0("[", paste0("\\Q", bracket_marks, "\\E", collapse = ""), "]")
+		layer_rows <- which(!ann$format.is.main & !is.na(ann$content_render))
+		ann$content_render[layer_rows] <- stringr::str_replace(ann$content_render[layer_rows],
+			paste0("(?<=[\\p{L}\\p{N}]) +(?=", one_mark, "$)"), "")
+		ann$content_render[layer_rows] <- stringr::str_replace(ann$content_render[layer_rows],
+			paste0("(?<=^", one_mark, ") +(?=[\\p{L}\\p{N}])"), "")
+	}
 	engine_ann <- data.frame(
 		annotationID  = if (!is.null(ann$annotationID)) ann$annotationID else NA_integer_,
 		tierName      = ann$tierName,
@@ -11537,6 +11655,127 @@ build_alignment_report <- function(result, plan, transcript_name,
 	list(ann = ann, mm_anchor_chars = mm_anchor_chars, prep = prep)
 }
 
+# Writes the figure caption on the finished figure lines (user 22.12.2026):
+# numbers without a leading zero; every label with the caption when all of a
+# line have room (normal, else flipped); else the short labels stay and the
+# first one with room carries the caption once. Never a second row, the mark
+# keeps its column.
+.apply_figure_caption <- function(plan, result, caption, engine_width) {
+	if (is.null(plan) || nrow(plan) == 0 || !nzchar(caption)) return(plan)
+	mark <- getOption("act.layout.figure.char", "#")
+	quoted <- stringr::str_escape(mark)
+	pattern <- paste0(quoted, "[0-9]+|[0-9]+", quoted)
+	for (p in seq_len(nrow(plan))) {
+		row_p <- plan$row[p]
+		if (!identical(result$align_mode[row_p], "point")) next
+		pad <- nchar(result$prefix_cont[row_p])
+		if (is.na(pad)) pad <- 0L
+		line <- plan$line[p]
+		body <- substr(line, pad + 1L, nchar(line))
+		if (!stringr::str_detect(body, paste0("^(\\s|", pattern, ")+$"))) next
+		found <- stringr::str_locate_all(body, pattern)[[1]]
+		count <- nrow(found)
+		if (count == 0) next
+		texts <- stringr::str_sub(body, found[, 1], found[, 2])
+		normal <- stringr::str_starts(texts, stringr::fixed(mark))
+		column <- pad + ifelse(normal, found[, 1], found[, 2])
+		number <- stringr::str_remove(stringr::str_remove_all(texts, quoted), "^0+(?=[0-9])")
+		digits <- nchar(number)
+		short_from <- ifelse(normal, column, column - digits)
+		short_to <- ifelse(normal, column + digits, column)
+		size <- 1L + nchar(caption) + digits
+		# form per label: "n" normal with caption, "f" flipped with caption, "" short
+		form <- rep("", count)
+		last <- pad
+		for (t in seq_len(count)) {
+			next_from <- if (t < count) short_from[t + 1L] else Inf
+			if (column[t] + size[t] - 1L <= engine_width && column[t] + size[t] - 1L < next_from - 1L) {
+				form[t] <- "n"; last <- column[t] + size[t] - 1L
+			} else if (column[t] - size[t] + 1L > last + (last > pad)) {
+				form[t] <- "f"; last <- column[t]
+			} else {
+				last <- short_to[t]
+			}
+		}
+		if (any(form == "")) {
+			form <- rep("", count)
+			for (t in seq_len(count)) {
+				before <- if (t > 1L) short_to[t - 1L] else pad
+				next_from <- if (t < count) short_from[t + 1L] else Inf
+				if (column[t] + size[t] - 1L <= engine_width && column[t] + size[t] - 1L < next_from - 1L) {
+					form[t] <- "n"; break
+				}
+				if (column[t] - size[t] + 1L > before + (before > pad)) {
+					form[t] <- "f"; break
+				}
+			}
+		}
+		cells <- rep(" ", max(engine_width, max(short_to), max(column + size)))
+		for (t in seq_len(count)) {
+			words <- helper_text_graphemes_split(number[t])
+			if (form[t] != "") words <- c(helper_text_graphemes_split(caption), words)
+			flipped <- if (form[t] == "") !normal[t] else form[t] == "f"
+			if (flipped) {
+				cells[(column[t] - length(words)):column[t]] <- c(words, mark)
+			} else {
+				cells[column[t]:(column[t] + length(words))] <- c(mark, words)
+			}
+		}
+		plan$line[p] <- paste0(substr(line, 1L, pad),
+		                       stringr::str_trim(paste(cells[-seq_len(pad)], collapse = ""), side = "right"))
+	}
+	plan
+}
+
+# Names the line of the end behind an opening arrow (user 22.12.2026).
+.apply_span_line_reference <- function(plan, result, engine_width) {
+	if (is.null(plan) || nrow(plan) == 0) return(plan)
+	number_of <- function(p) {
+		for (q in rev(seq_len(p))) {
+			if (!isTRUE(result$is_main[plan$row[q]])) next
+			n <- stringr::str_match(plan$line[q], "^[^0-9A-Za-z]*([0-9]+)[ .]")[1, 2]
+			if (!is.na(n)) return(n)
+		}
+		NA_character_
+	}
+	for (p in seq_len(nrow(plan))) {
+		row_p <- plan$row[p]
+		if (isTRUE(result$is_main[row_p])) next
+		if (identical(result$align_mode[row_p], "point")) next
+		if (!stringr::str_detect(plan$line[p], "[^>]->$")) next
+		siblings <- which(plan$row == row_p)
+		position <- match(p, siblings)
+		if (position >= length(siblings)) next
+		target <- position + 1L
+		while (target < length(siblings) &&
+		       stringr::str_detect(plan$line[siblings[target]], "[^>]->$")) target <- target + 1L
+		from <- number_of(p)
+		to <- number_of(siblings[target])
+		if (is.na(from) || is.na(to)) next
+		if (as.integer(to) - as.integer(from) < 2L) next
+		reference <- paste0("l.", to)
+		if (nchar(plan$line[p]) + nchar(reference) > engine_width) next
+		plan$line[p] <- paste0(plan$line[p], reference)
+	}
+	plan
+}
+
+# Fill of dots or commas ends at the width: its length says nothing, so a
+# row that passes the width only by such fill is cut there.
+.apply_fill_at_width <- function(plan, result, engine_width) {
+	if (is.null(plan) || nrow(plan) == 0 || !is.finite(engine_width)) return(plan)
+	for (p in seq_len(nrow(plan))) {
+		if (isTRUE(result$is_main[plan$row[p]])) next
+		line <- plan$line[p]
+		over <- nchar(line) - engine_width
+		if (is.na(over) || over <= 0L) next
+		tail_fill <- nchar(stringr::str_extract(line, "[.,]+$"))
+		if (is.na(tail_fill) || tail_fill - over < 2L) next
+		plan$line[p] <- substr(line, 1L, engine_width)
+	}
+	plan
+}
+
 # Mondada continuation convention for a layer annotation spanning blocks:
 # the opening line ends with "->", the resume line leads into its first
 # content with "->" (the published convention shows "+points->" at the
@@ -11565,6 +11804,13 @@ build_alignment_report <- function(result, plan, transcript_name,
 			body_part <- substring(line_text, prefix_len + 1L)
 			lead <- regmatches(body_part, regexpr("^ *", body_part))
 			body_start <- nchar(lead) + 1L
+			fill_lead <- stringr::str_extract(body_part, "^[-=.,]{2,}")
+			if (!is.na(fill_lead)) {
+				body_part <- paste0(strrep(" ", nchar(fill_lead)),
+				                    substring(body_part, nchar(fill_lead) + 1L))
+				lead <- strrep(" ", nchar(fill_lead))
+				body_start <- nchar(lead) + 1L
+			}
 			if (nchar(lead) >= 2L && body_start <= nchar(body_part)) {
 				plan$line[p] <- paste0(head_part,
 				                       substr(lead, 1L, nchar(lead) - 2L),
@@ -11842,6 +12088,11 @@ helper_layout_render <- function(t,
 			                                   offset = prep$number_offset,
 			                                   slot_width = prep$number_width)
 		}
+		if (!isFALSE(advanced[["span.reference"]])) {
+			plan <- .apply_span_line_reference(plan, result, prep$engine_width)
+		}
+		plan <- .apply_figure_caption(plan, result, if (is.character(advanced[["figure.caption"]])) advanced[["figure.caption"]][1] else "", prep$engine_width)
+		plan <- .apply_fill_at_width(plan, result, prep$engine_width)
 		plan <- .layout_arrow_apply(plan, result, prep$arrow_field, insertArrowStartsec,
 		                            insertArrowEndsec, insertArrowTierName)
 		.layout_progress_end()
