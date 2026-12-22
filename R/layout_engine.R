@@ -1869,6 +1869,11 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	})
 	keep <- rep(TRUE, nrow(ann))
 	last_of_tier <- list()
+	# Where a verbal row of a speaker begins. A joined translation or gloss ends
+	# there too: a verbal row can end for a reason the layer does not see (an
+	# annotation that opens with "[" into a younger turn), and the joined row then
+	# ran over two turns - all its parts were set under the second (406_002).
+	main_row_starts <- list()
 	# gat keeps one row per layer annotation - except where one action hands
 	# over to the next at a point the verbal line does not mark: printed as
 	# two rows, the second began at the left edge under the first although
@@ -1924,7 +1929,9 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 				join <- isTRUE(ann$join[i]) &&
 					!any(ann$is_main & base_of(ann$tierName) != base_of(tier) &
 					     ann$startsec > ann$endsec[previous] &
-					     ann$startsec < ann$startsec[i])
+					     ann$startsec < ann$startsec[i]) &&
+					!any(main_row_starts[[base_of(tier)]] > ann$startsec[previous] + seam_tolerance &
+					     main_row_starts[[base_of(tier)]] <= ann$startsec[i] + seam_tolerance)
 			} else if (gap <= seam_i) {
 				join <- TRUE
 			} else if (ann$is_main[i]) {
@@ -2079,6 +2086,10 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			keep[i] <- FALSE
 		} else {
 			last_of_tier[[tier]] <- i
+			if (ann$is_main[i]) {
+				speaker <- tolower(sub("#.*$", "", tier))
+				main_row_starts[[speaker]] <- c(main_row_starts[[speaker]], ann$startsec[i])
+			}
 		}
 	}
 	fragment_rows <- fragment_rows[keep]
