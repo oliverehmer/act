@@ -12306,7 +12306,104 @@ build_alignment_report <- function(result, plan, transcript_name,
 	plan
 }
 
-.layout_assemble_lines <- function(plan, result, layout_mode, space_lines = TRUE) {
+# Where the insert rows of the caller stand (rows to place between the blocks, e.g. a table the caller draws
+# itself). A block is a printed verbal line with the lines below it (score layout) or a verbal annotation with
+# its lines (one line per annotation). "time": after the block that holds the time; a time in a pause or between
+# two blocks: the block before; before the first talk: the first block. "end": after the last line. The plan is
+# not changed. A row without a place says why.
+.layout_inserts <- function(plan, result, insert_rows, layout_mode) {
+	if (!is.data.frame(insert_rows) || !all(c("id", "anchor") %in% names(insert_rows))) {
+		cli::cli_abort("{.arg insertRows} must be a data.frame with the columns {.field id} and {.field anchor}.")
+	}
+	count <- nrow(insert_rows)
+	id <- as.character(insert_rows$id)
+	if (anyNA(id) || any(!nzchar(id)) || anyDuplicated(id) > 0L) {
+		cli::cli_abort("The column {.field id} of {.arg insertRows} must hold a unique text for every row.")
+	}
+	anchor <- as.character(insert_rows$anchor)
+	sec <- if (is.null(insert_rows$sec)) rep(NA_real_, count) else suppressWarnings(as.numeric(insert_rows$sec))
+	text <- if (is.null(insert_rows$text)) rep("", count) else as.character(insert_rows$text)
+	text[is.na(text)] <- ""
+	out <- data.frame(id = id, after_plan = rep(NA_integer_, count), text = text, placed = rep(FALSE, count),
+	                  reason = rep("", count), stringsAsFactors = FALSE)
+	if (count == 0L) return(out)
+	shown <- if (is.null(plan) || is.null(result)) integer(0) else which(result$show[plan$row] %in% TRUE)
+	if (length(shown) == 0L) {
+		out$reason <- "no printed line"
+		return(out)
+	}
+	main_line <- result$is_main[plan$row] %in% TRUE & result$show[plan$row] %in% TRUE
+	starts <- if (identical(layout_mode, "mondada")) {
+		which(main_line)
+	} else {
+		main_rows <- ifelse(main_line, plan$row, NA_integer_)
+		which(main_line & !duplicated(main_rows))
+	}
+	last_line <- nrow(plan)
+	block_end <- function(p) {
+		later <- starts[starts > p]
+		if (length(later) == 0L) last_line else later[1] - 1L
+	}
+	cache <- lapply(seq_len(nrow(result)), function(r) list(lines = result$rendered_lines[[r]]))
+	# the spoken stretches of the printed verbal rows: a pause (no letter) holds no insert row
+	spoken <- do.call(rbind, lapply(which(result$is_main %in% TRUE & result$show %in% TRUE), function(r) {
+		fragments <- .row_fragments(result, r)
+		fragments <- fragments[!is.na(fragments$content) & stringr::str_detect(fragments$content, "\\p{L}"), , drop = FALSE]
+		if (nrow(fragments) == 0L) return(NULL)
+		data.frame(row = r, startsec = fragments$startsec, endsec = fragments$endsec)
+	}))
+	printed_from <- min(result$startsec[result$show %in% TRUE], na.rm = TRUE)
+	printed_to <- max(result$endsec[result$show %in% TRUE], na.rm = TRUE)
+	for (k in seq_len(count)) {
+		if (identical(anchor[k], "end")) {
+			out$after_plan[k] <- last_line
+			out$placed[k] <- TRUE
+			next
+		}
+		if (!identical(anchor[k], "time")) {
+			out$reason[k] <- paste0("anchor not known: ", anchor[k])
+			next
+		}
+		if (is.na(sec[k])) {
+			out$reason[k] <- "no time"
+			next
+		}
+		if (sec[k] < printed_from - 0.05 || sec[k] > printed_to + 0.05) {
+			out$reason[k] <- "time outside the printed section"
+			next
+		}
+		if (length(starts) == 0L) {
+			out$after_plan[k] <- last_line
+			out$placed[k] <- TRUE
+			next
+		}
+		at <- NA_integer_
+		line_of <- function(time, row) {
+			place <- tryCatch(.main_place_at_time(result, cache, time, row), error = function(e) NULL)
+			if (is.null(place)) return(NA_integer_)
+			own <- which(plan$row == place$row)
+			if (place$line >= 1L && place$line <= length(own)) own[place$line] else NA_integer_
+		}
+		if (!is.null(spoken)) {
+			# the talk that runs at the time, else (a pause, a gap between two blocks) the talk that ended last
+			# before it, at its end; talk without a place: the talk before that
+			before <- which(spoken$startsec <= sec[k] + 0.05)
+			moment <- pmin(sec[k], spoken$endsec[before] - 0.01)
+			turn <- order(-moment)
+			for (j in utils::head(turn, 25L)) {
+				if (!is.na(at)) break
+				at <- line_of(max(moment[j], spoken$startsec[before[j]]), spoken$row[before[j]])
+			}
+		}
+		if (is.na(at)) at <- starts[1]
+		block <- starts[starts <= at]
+		out$after_plan[k] <- block_end(if (length(block) == 0L) starts[1] else block[length(block)])
+		out$placed[k] <- TRUE
+	}
+	out
+}
+
+.layout_assemble_lines <- function(plan, result, layout_mode, space_lines = TRUE, inserts = NULL) {
 	mondada <- identical(layout_mode, "mondada")
 	lines <- character(0)
 	previous_main_row <- NA_integer_
@@ -12327,6 +12424,12 @@ build_alignment_report <- function(result, plan, transcript_name,
 			lines <- c(lines, plan$line[p])
 			if (isTRUE(result$is_main[row_p])) previous_main_row <- row_p
 			emitted_any <- TRUE
+		}
+		# an insert row stands after its block: a blank line, then its text (a blank line alone when it has none)
+		here <- if (is.null(inserts)) integer(0) else which(inserts$placed & inserts$after_plan == p)
+		if (length(here) > 0L) {
+			texts <- inserts$text[here]
+			lines <- c(lines, "", texts[!is.na(texts) & nzchar(texts)])
 		}
 	}
 	if (emitted_any) lines <- c(lines, "")
@@ -12355,6 +12458,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 #' @param insertArrowTierName Character string; tier name of the annotation to mark.
 #' @param style Transcript profile: the name of a profile, the path of a profile file or a profile read with \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.
 #' @param symbolOrder Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them. They are printed with the closing ones first, then the others in this order and the characters of point tiers last; characters not named keep the order they were typed in. The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.
+#' @param insertRows Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"end"}: after the last line), \code{sec} (numeric) and \code{text} (character; the line the text output shows at that place, may be empty). The transcript itself is rendered as without them.
 #'
 #' @return List with the rendered \code{lines}, the line \code{plan}, the
 #' engine \code{result} frame (one row per annotation; its column
@@ -12365,7 +12469,10 @@ build_alignment_report <- function(result, plan, transcript_name,
 #' \code{engineWidth}, the \code{layoutMode}, and - computed from the same
 #' single rendering - the \code{anchors} table (as in
 #' \code{helper_layout_anchors}), the bracket \code{pairs} and the
-#' multimodal symbol \code{matches}.
+#' multimodal symbol \code{matches}. With \code{insertRows} also
+#' \code{inserts}: data.frame with \code{id}, \code{after_plan} (the row
+#' of \code{plan} the insert row stands after), \code{text}, \code{placed}
+#' and \code{reason} (why a row has no place).
 #'
 #' @export
 helper_layout_render <- function(t,
@@ -12380,7 +12487,8 @@ helper_layout_render <- function(t,
                                  insertArrowEndsec     = NA_real_,
                                  insertArrowTierName   = NA_character_,
                                  style                 = NULL,
-                                 symbolOrder           = NULL) {
+                                 symbolOrder           = NULL,
+                                 insertRows            = NULL) {
 	.layout_render(t, .style_layout(style),
 		filterTierNames       = filterTierNames,
 		filterSectionStartsec = filterSectionStartsec,
@@ -12392,7 +12500,8 @@ helper_layout_render <- function(t,
 		insertArrowStartsec   = insertArrowStartsec,
 		insertArrowEndsec     = insertArrowEndsec,
 		insertArrowTierName   = insertArrowTierName,
-		symbolOrder           = symbolOrder)
+		symbolOrder           = symbolOrder,
+		insertRows            = insertRows)
 }
 
 # The mark for the start of the numbering (option
@@ -12459,7 +12568,8 @@ helper_layout_render <- function(t,
                            insertArrowStartsec   = NA_real_,
                            insertArrowEndsec     = NA_real_,
                            insertArrowTierName   = NA_character_,
-                           symbolOrder           = NULL) {
+                           symbolOrder           = NULL,
+                           insertRows            = NULL) {
 	profile <- .layout_style(l)
 	symbol_order <- .layout_symbol_order(symbolOrder)
 	advanced <- profile$advanced
@@ -12472,12 +12582,14 @@ helper_layout_render <- function(t,
 	t <- .layout_filter_transcript(t, l, filterTierNames,
 	                               filterSectionStartsec, filterSectionEndsec)
 	if (nrow(t@annotations) == 0) {
-		return(list(lines = character(0), plan = NULL, result = NULL,
+		empty <- list(lines = character(0), plan = NULL, result = NULL,
 		            transcript = t, engineWidth = NA_integer_,
 		            layoutMode = layout_mode,
 		            anchors = .layout_collect_anchors(NULL),
 		            pairs = .layout_empty_pairs(),
-		            matches = .layout_empty_matches()))
+		            matches = .layout_empty_matches())
+		if (!is.null(insertRows)) empty$inserts <- .layout_inserts(NULL, NULL, insertRows, layout_mode)
+		return(empty)
 	}
 	run <- function(number_width_min) {
 		prep <- prepare_annotations_new(t, l, layout_mode = layout_mode,
@@ -12541,13 +12653,17 @@ helper_layout_render <- function(t,
 	need <- attr(out$plan, "number_digits")
 	if (!is.null(need) && need > out$prep$number_width) out <- run(need)
 	prep <- out$prep; result <- out$result; plan <- out$plan
+	# insert rows stand beside the plan: the print without them is the same print
+	inserts <- if (is.null(insertRows)) NULL else .layout_inserts(plan, result, insertRows, layout_mode)
 	lines <- .layout_assemble_lines(plan, result, layout_mode,
-	                                space_lines = isTRUE(profile$space.lines))
-	list(lines = lines, plan = plan, result = result, transcript = t,
+	                                space_lines = isTRUE(profile$space.lines), inserts = inserts)
+	out <- list(lines = lines, plan = plan, result = result, transcript = t,
 	     engineWidth = prep$engine_width, layoutMode = layout_mode,
 	     anchors = .layout_collect_anchors(result),
 	     pairs = attr(result, "bracket_pairs"),
 	     matches = attr(result, "mm_matches"))
+	if (!is.null(inserts)) out$inserts <- inserts
+	out
 }
 
 #' Anchor positions of a rendered transcript

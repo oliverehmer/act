@@ -34,6 +34,7 @@
 #' @param headerTable Data frame or \code{NULL}; a small table put right after the preface (e.g. a status table to tick). The column names are the head row, every row of the data frame a table row, all cells as text. The cells take the Word style of the preface, the columns fit their text. \code{NULL} adds no table.
 #' @param symbolOrder Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them (closing ones first, then the others in this order, characters of point tiers last). The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.
 #' @param layoutRendered List or \code{NULL}; the result of \code{\link{helper_layout_render}} for the same transcript, filters, tiers, arrow, profile and symbol order. \code{NULL} computes the alignment; a result that is given is used as it is, so a second export of the same input does not align again. The caller has to make sure that it comes from the same input.
+#' @param insertRows Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"end"}: after the last line), \code{sec} (numeric) and \code{text} (character; the line the text output shows at that place, may be empty). The document gets one placeholder paragraph for each placed row, with the text \code{[[insert:<id>]]} behind the character U+E000, for the caller to replace; with \code{layoutRendered} the rows of that result are taken.
 #'
 #' @return Officer doc; transcript as object from library officer.
 #'
@@ -65,7 +66,8 @@ export_docx <- function (   t,
 							style                        = NULL,
 							headerTable                  = NULL,
 							symbolOrder                  = NULL,
-							layoutRendered               = NULL
+							layoutRendered               = NULL,
+							insertRows                   = NULL
 ) {
 	.assert_transcript(t, missing = missing(t))
 	l <- .style_layout(style)
@@ -114,7 +116,8 @@ export_docx <- function (   t,
 			insertArrowStartsec   = insertArrowStartsec,
 			insertArrowEndsec     = insertArrowEndsec,
 			insertArrowTierName   = insertArrowTierName,
-			symbolOrder           = symbolOrder)
+			symbolOrder           = symbolOrder,
+			insertRows            = insertRows)
 	}
 	t <- rendered$transcript
 	plan <- rendered$plan
@@ -164,6 +167,8 @@ export_docx <- function (   t,
 		emitted_any <- FALSE
 		space_lines <- isTRUE(profile$space.lines)
 		line_in_row <- stats::ave(seq_len(nrow(plan)), plan$row, FUN = seq_along)
+		inserts <- rendered$inserts
+		if (is.null(inserts)) inserts <- data.frame(id = character(0), after_plan = integer(0), placed = logical(0))
 		for (p in seq_len(nrow(plan))) {
 			row_p <- plan$row[p]
 			if (mondada) {
@@ -180,6 +185,10 @@ export_docx <- function (   t,
 				                     owners = .docx_symbol_owners(layer_symbols$styles, rendered$anchors, row_p, line_in_row[p], plan$line[p]))
 				if (isTRUE(result$is_main[row_p])) previous_main_row <- row_p
 				emitted_any <- TRUE
+			}
+			# an insert row of the caller: one placeholder paragraph that carries its id, nothing else
+			for (k in which(inserts$placed & inserts$after_plan == p)) {
+				.docx_par_add(paragraphs, paste0("\uE000[[insert:", inserts$id[k], "]]"), space_style_name)
 			}
 		}
 		if (emitted_any) {

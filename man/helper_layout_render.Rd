@@ -17,7 +17,8 @@ helper_layout_render(
   insertArrowEndsec = NA_real_,
   insertArrowTierName = NA_character_,
   style = NULL,
-  symbolOrder = NULL
+  symbolOrder = NULL,
+  insertRows = NULL
 )
 }
 \arguments{
@@ -46,6 +47,8 @@ helper_layout_render(
 \item{style}{Transcript profile: the name of a profile, the path of a profile file or a profile read with \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.}
 
 \item{symbolOrder}{Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them. They are printed with the closing ones first, then the others in this order and the characters of point tiers last; characters not named keep the order they were typed in. The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.}
+
+\item{insertRows}{Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"end"}: after the last line), \code{sec} (numeric) and \code{text} (character; the line the text output shows at that place, may be empty). The transcript itself is rendered as without them.}
 }
 \value{
 List with the rendered \code{lines}, the line \code{plan}, the
@@ -57,7 +60,10 @@ it is always \code{NA}), the filtered \code{transcript}, the
 \code{engineWidth}, the \code{layoutMode}, and - computed from the same
 single rendering - the \code{anchors} table (as in
 \code{helper_layout_anchors}), the bracket \code{pairs} and the
-multimodal symbol \code{matches}.
+multimodal symbol \code{matches}. With \code{insertRows} also
+\code{inserts}: data.frame with \code{id}, \code{after_plan} (the row
+of \code{plan} the insert row stands after), \code{text}, \code{placed}
+and \code{reason} (why a row has no place).
 }
 \description{
 Renders a single transcript into aligned print-transcript lines using the

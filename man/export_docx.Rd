@@ -27,7 +27,8 @@ export_docx(
   style = NULL,
   headerTable = NULL,
   symbolOrder = NULL,
-  layoutRendered = NULL
+  layoutRendered = NULL,
+  insertRows = NULL
 )
 }
 \arguments{
@@ -76,6 +77,8 @@ export_docx(
 \item{symbolOrder}{Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them (closing ones first, then the others in this order, characters of point tiers last). The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.}
 
 \item{layoutRendered}{List or \code{NULL}; the result of \code{\link{helper_layout_render}} for the same transcript, filters, tiers, arrow, profile and symbol order. \code{NULL} computes the alignment; a result that is given is used as it is, so a second export of the same input does not align again. The caller has to make sure that it comes from the same input.}
+
+\item{insertRows}{Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"end"}: after the last line), \code{sec} (numeric) and \code{text} (character; the line the text output shows at that place, may be empty). The document gets one placeholder paragraph for each placed row, with the text \code{[[insert:<id>]]} behind the character U+E000, for the caller to replace; with \code{layoutRendered} the rows of that result are taken.}
 }
 \value{
 Officer doc; transcript as object from library officer.

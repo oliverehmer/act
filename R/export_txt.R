@@ -25,6 +25,7 @@
 #' @param style Transcript profile: the name of a profile, the path of a profile file or a profile read with \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.
 #' @param collapse Logical; if \code{FALSE} a vector will be created, each element corresponding to one annotation. if \code{TRUE} a single string will be created, collapsed by linebreaks \\n.
 #' @param symbolOrder Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them (closing ones first, then the others in this order, characters of point tiers last). The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.
+#' @param insertRows Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"end"}: after the last line), \code{sec} (numeric) and \code{text} (character; the line the text output shows at that place, may be empty). The text shows the \code{text} of a row at its place.
 #' 
 #' @return Character string; transcript as text.
 #' 
@@ -56,7 +57,8 @@ export_txt <- function (t,
 						alignChars              = NULL,
 						alignModes              = NULL,
 						style                   = NULL,
-						symbolOrder             = NULL) {
+						symbolOrder             = NULL,
+						insertRows              = NULL) {
 
 	.assert_transcript(t, missing = missing(t))
 	l <- .style_layout(style)
@@ -87,7 +89,8 @@ export_txt <- function (t,
 		insertArrowStartsec   = insertArrowStartsec,
 		insertArrowEndsec     = insertArrowEndsec,
 		insertArrowTierName   = insertArrowTierName,
-		symbolOrder           = symbolOrder)
+		symbolOrder           = symbolOrder,
+		insertRows            = insertRows)
 	t <- rendered$transcript
 
 	if (is.null(rendered$result)) {
