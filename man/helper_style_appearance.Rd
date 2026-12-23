@@ -10,7 +10,7 @@ helper_style_appearance(style)
 \item{style}{Style profile; see \code{helper_style_read}.}
 }
 \value{
-Data.frame with one row per style: \code{name}, \code{type}, \code{role}, \code{active}, \code{word}, \code{pattern}, \code{applies}, and \code{font}, \code{size}, \code{color}, \code{background}, \code{italic}, \code{bold} (\code{NA} where nothing is set).
+Data.frame with one row per style: \code{name}, \code{type}, \code{role}, \code{active}, \code{word}, \code{pattern}, \code{applies}, for character styles \code{list}, \code{lines} (the names of the tier styles it is limited to, joined by \code{"|"}; empty = every line) and \code{small.caps}, and \code{font}, \code{size}, \code{color}, \code{background}, \code{italic}, \code{bold} (\code{NA} where nothing is set).
 }
 \description{
 Lists the styles of a profile with the appearance that finally holds for

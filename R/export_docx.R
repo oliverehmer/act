@@ -112,11 +112,22 @@ export_docx <- function (   t,
 	mondada <- identical(rendered$layoutMode, "mondada")
 
 	symbol_chars <- .docx_symbol_chars(result)
+	# the tier style of every printed line: a character style can be limited to the lines of some tier styles
+	row_style <- if (is.null(result)) character(0) else {
+		tiers <- as.character(result$tierName)
+		tier_names <- unique(tiers)
+		style_of_tier <- vapply(tier_names, function(tn) .style_tier(profile, tn)$name, character(1))
+		unname(style_of_tier[match(tiers, tier_names)])
+	}
+	printed <- if (is.null(result)) NULL else {
+		shown <- result$show[plan$row] %in% TRUE
+		data.frame(text = plan$line[shown], style = row_style[plan$row[shown]], stringsAsFactors = FALSE)
+	}
 
 	results <- list()
 	for (template_idx in seq_along(templates)) {
 	doc <- officer::read_docx(path = templates[template_idx])
-	from_profile <- .docx_profile_styles(doc, profile, symbol_chars)
+	from_profile <- .docx_profile_styles(doc, profile, symbol_chars, lines = printed)
 	doc <- from_profile$doc
 	character_rules <- from_profile$rules
 	layer_symbols <- .docx_layer_symbol_styles(doc, profile, result, plan, rendered$anchors, character_rules)
@@ -155,7 +166,7 @@ export_docx <- function (   t,
 			}
 			if (isTRUE(result$show[row_p])) {
 				.docx_add_line_rules(paragraphs, plan$line[p], result$style[row_p],
-				                     .docx_rules_of_row(character_rules, layer_symbols$styles, as.character(result$tierName[row_p])),
+				                     .docx_rules_of_row(character_rules, layer_symbols$styles, as.character(result$tierName[row_p]), line_style = row_style[row_p]),
 				                     owners = .docx_symbol_owners(layer_symbols$styles, rendered$anchors, row_p, line_in_row[p], plan$line[p]))
 				if (isTRUE(result$is_main[row_p])) previous_main_row <- row_p
 				emitted_any <- TRUE
