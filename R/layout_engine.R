@@ -11847,6 +11847,13 @@ build_alignment_report <- function(result, plan, transcript_name,
 		position <- match(p, siblings)
 		has_earlier <- position > 1L &&
 			isTRUE(plan$group[siblings[position - 1L]] != plan$group[p])
+		# a line above that ends with its closing mark is done: what begins here is the next description of the
+		# row, not a rest (208_037 line 09 "->+transfers" under a description that closed in line 05)
+		if (has_earlier) {
+			above <- stringr::str_trim(plan$line[siblings[position - 1L]], side = "right")
+			marks <- helper_text_graphemes_split(result$align_chars[row_p])
+			if (length(marks) > 0L && !is.na(above) && stringr::str_sub(above, -1L) %in% marks) has_earlier <- FALSE
+		}
 		has_later <- position < length(siblings) &&
 			isTRUE(plan$group[siblings[position + 1L]] != plan$group[p])
 		line_text <- plan$line[p]
