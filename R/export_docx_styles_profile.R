@@ -37,6 +37,7 @@
 	default_word <- .style_by_role(profile, "default")$word
 	created <- character(0)
 	rules <- list()
+	caps <- list()
 	# two styles of one Word name: the lower one sets the look, as in the viewer
 	used <- vapply(profile$styles, function(s) !identical(s$role, "normal") && nzchar(s$word) && (nzchar(s$role) || isTRUE(s$active)), logical(1))
 	keys_all <- vapply(profile$styles, function(s) paste(if (identical(s$type, "character")) "character" else "paragraph", s$word), character(1))
@@ -61,7 +62,8 @@
 		if (look_last[i]) {
 			if (from_profile || !exists || s$word %in% created) {
 				.docx_style_appearance(node, s, type)
-				if (type == "character" && !is.null(s$small.caps)) .docx_style_small_caps(node, s$small.caps)
+				# the size of small capitals follows the lines, whose styles may come later in the profile
+				if (type == "character" && !is.null(s$small.caps)) caps[[length(caps) + 1]] <- list(node = node, s = s)
 			}
 			else if (length(override) > 0) .docx_style_appearance(node, s, type, keys = override)
 		}
@@ -74,11 +76,17 @@
 			}
 		}
 	}
+	fits <- list()
+	for (x in caps) {
+		fit <- if (isTRUE(x$s$small.caps)) .docx_caps_fit(xml, profile, x$s, lines) else NULL
+		.docx_style_small_caps(x$node, x$s$small.caps, fit)
+		fits[[x$s$word]] <- fit
+	}
 	xml2::write_xml(xml, file = styles_file)
 	# officer keeps a table of the styles and looks names up there
 	read_styles <- utils::getFromNamespace("read_docx_styles", "officer")
 	doc$styles <- read_styles(doc$package_dir)
-	list(doc = doc, created = unique(created), rules = rules)
+	list(doc = doc, created = unique(created), rules = rules, caps = fits)
 }
 
 # Whether a character style goes into the Word file: always, unless it is
@@ -90,12 +98,108 @@
 	any(tryCatch(stringr::str_detect(lines$text[mine], s$pattern), error = function(e) FALSE) %in% TRUE)
 }
 
-# Word shrinks only lower-case letters to small capitals: the text keeps its case.
-.docx_style_small_caps <- function(node, value) {
+# Small capitals of a character style. With a fit (.docx_caps_fit) Word writes
+# upper case in a smaller size with a character spacing, so each character is
+# as wide as one of its line; without one Word's own small capitals. Both turn
+# only lower-case letters: the text keeps its case.
+.docx_style_small_caps <- function(node, value, fit = NULL) {
 	rpr <- .docx_child_ensure(node, "rPr")
 	xml2::xml_remove(xml2::xml_find_all(rpr, "w:smallCaps"))
-	.docx_xml_add(rpr, "smallCaps", list(val = if (isTRUE(value)) "1" else "0"), .DOCX_RPR_ORDER)
+	if (isTRUE(value) && !is.null(fit)) {
+		xml2::xml_remove(xml2::xml_find_all(rpr, "w:caps|w:spacing|w:sz|w:szCs"))
+		.docx_xml_add(rpr, "caps", list(val = "1"), .DOCX_RPR_ORDER)
+		.docx_xml_add(rpr, "spacing", list(val = as.character(fit$spacing)), .DOCX_RPR_ORDER)
+		.docx_xml_add(rpr, "sz", list(val = as.character(fit$sz)), .DOCX_RPR_ORDER)
+		.docx_xml_add(rpr, "szCs", list(val = as.character(fit$sz)), .DOCX_RPR_ORDER)
+	} else {
+		.docx_xml_add(rpr, "smallCaps", list(val = if (isTRUE(value)) "1" else "0"), .DOCX_RPR_ORDER)
+	}
 	invisible(node)
+}
+
+# Word's small capitals are narrower than the letters of their line (Courier
+# New 10 pt: 4.8 pt for 6 pt, measured 23.12.2026), so a gloss moves away from
+# its word. Upper case at about 80 % plus a character spacing of the difference
+# keeps every character, digits and dots too, exactly one cell wide; only a
+# monospaced font has such a cell. The font and size come from the paragraph
+# styles of the lines the style holds a match in; they must be one font and
+# one size. Returns list(sz = half-points, spacing = twentieths of a point,
+# font, size = points of the line, advance = width of a character in em,
+# residual = points per character the spacing misses by), or NULL (Word's own
+# small capitals): a font that is not monospaced, not installed or not named,
+# lines of different fonts or sizes, or no size that makes the width exact.
+.docx_caps_fit <- function(xml, profile, s, lines) {
+	tiers <- s$lines
+	if (length(tiers) == 0) tiers <- unique(c(.style_by_role(profile, "default")$name, if (!is.null(lines)) lines$style))
+	if (!is.null(lines) && !is.na(s$pattern) && nzchar(s$pattern)) {
+		mine <- lines$style %in% tiers & !is.na(lines$text)
+		hit <- tryCatch(stringr::str_detect(lines$text[mine], s$pattern), error = function(e) rep(FALSE, sum(mine))) %in% TRUE
+		if (any(hit)) tiers <- unique(lines$style[mine][hit])
+	}
+	words <- unique(unlist(lapply(profile$styles, function(t) if (.style_chr(t$name) %in% tiers && nzchar(.style_chr(t$word))) t$word)))
+	if (length(words) == 0) return(NULL)
+	fonts <- vapply(words, function(w) .docx_style_run_value(xml, w, "font"), character(1))
+	sizes <- vapply(words, function(w) .docx_style_run_value(xml, w, "size"), character(1))
+	if (anyNA(fonts) || length(unique(fonts)) != 1 || length(unique(sizes)) != 1) return(NULL)
+	sz <- suppressWarnings(as.numeric(sizes[[1]]))
+	advance <- .docx_font_advance(fonts[[1]])
+	if (is.na(sz) || sz <= 0 || is.na(advance)) return(NULL)
+	target <- 0.8 * sz
+	small <- unique(c(round(target), floor(target), ceiling(target), round(target) - 1, round(target) + 1))
+	small <- small[small > 0 & small >= 0.75 * sz & small <= 0.85 * sz]
+	# twentieths of a point: advance (em) x size difference (points = half-points / 2) x 20
+	need <- advance * (sz - small) * 10
+	spacing <- round(need)
+	residual <- abs(need - spacing) / 20
+	# exact: a character misses by less than a thousandth of a cell, so 100 abbreviation letters stay within a tenth
+	ok <- residual < advance * sz / 2 / 1000
+	if (!any(ok)) return(NULL)
+	pick <- which(ok)[order(abs(small[ok] - target), residual[ok])][1]
+	list(sz = small[pick], spacing = spacing[pick], font = fonts[[1]], size = sz / 2, advance = advance, residual = residual[pick])
+}
+
+# The font (w:rFonts ascii) or size (w:sz, half-points) a paragraph style
+# prints its text in: its own, else that of the styles it is based on, else
+# the document defaults; the size of Word without any is 10 pt. A theme font
+# gives NA.
+.docx_style_run_value <- function(xml, word, what) {
+	node <- .docx_style_node(xml, word, "paragraph")
+	seen <- character(0)
+	value_of <- function(rpr) {
+		if (inherits(rpr, "xml_missing")) return(NA_character_)
+		if (what == "size") return(xml2::xml_attr(xml2::xml_find_first(rpr, "w:sz"), "val"))
+		fonts <- xml2::xml_find_first(rpr, "w:rFonts")
+		if (inherits(fonts, "xml_missing")) return(NA_character_)
+		v <- xml2::xml_attr(fonts, "ascii")
+		if (is.na(v) && !is.na(xml2::xml_attr(fonts, "asciiTheme"))) return("")
+		v
+	}
+	while (!inherits(node, "xml_missing")) {
+		v <- value_of(xml2::xml_find_first(node, "w:rPr"))
+		if (!is.na(v)) return(if (nzchar(v)) v else NA_character_)
+		id <- xml2::xml_attr(xml2::xml_find_first(node, "w:basedOn"), "val")
+		if (is.na(id) || id %in% seen) break
+		seen <- c(seen, id)
+		node <- xml2::xml_find_first(xml, sprintf("/w:styles/w:style[@w:styleId='%s']", id))
+	}
+	v <- value_of(xml2::xml_find_first(xml, "/w:styles/w:docDefaults/w:rPrDefault/w:rPr"))
+	if (!is.na(v)) return(if (nzchar(v)) v else NA_character_)
+	if (what == "size") "20" else NA_character_
+}
+
+# The width of a character of a monospaced font in em, from the font installed
+# here (systemfonts); NA when the font is not installed (systemfonts would
+# measure a stand-in) or its characters differ in width.
+.docx_font_advance <- function(font) {
+	if (is.na(font) || !nzchar(font) || !requireNamespace("systemfonts", quietly = TRUE)) return(NA_real_)
+	info <- tryCatch(systemfonts::font_info(font), error = function(e) NULL)
+	if (is.null(info) || nrow(info) == 0 || !identical(tolower(info$family[1]), tolower(font))) return(NA_real_)
+	glyphs <- tryCatch(systemfonts::glyph_info(c("a", "M", "i", "1", ".", "(", "="), family = font, size = 10000, res = 72),
+	                   error = function(e) NULL)
+	if (is.null(glyphs) || nrow(glyphs) == 0) return(NA_real_)
+	advance <- glyphs$x_advance / 10000
+	if (diff(range(advance)) > 1e-3 * max(advance)) return(NA_real_)
+	mean(advance)
 }
 
 .docx_symbol_class <- function(symbol_chars) {
