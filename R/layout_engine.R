@@ -1011,12 +1011,18 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 			description <- .description_after_symbol(ann, layer_row,
 			                                         my_matches$char[k],
 			                                         my_matches$layer_occurrence[k])
-			if (description < min_description) next
+			if (description <= 0L) next
 			hit <- positions[positions$char == my_matches$char[k] &
 			                 positions$occurrence == my_matches$main_occurrence[k], ,
 			                 drop = FALSE]
 			if (nrow(hit) == 0) next
-			if ((text_body_width - hit$col[1]) >= min_description) next
+			# the first word behind the mark has to fit as well: "*establishes" from column 55 ran to 66,
+			# and a short description ("|opens") counts when its word does not fit; a figure number is no description
+			first_word <- .description_first_word(ann, layer_row, my_matches$char[k], my_matches$layer_occurrence[k])
+			word_fits <- hit$col[1] + first_word <= text_body_width ||
+				identical(my_matches$char[k], getOption("act.layout.figure.char", "#"))
+			if (description < min_description && word_fits) next
+			if ((text_body_width - hit$col[1]) >= min_description && word_fits) next
 			index <- .symbol_index_in_text(graphemes, my_matches$char[k],
 			                               my_matches$main_occurrence[k])
 			if (is.na(index) || index <= 1L) next
@@ -1147,6 +1153,16 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 	if (stringr::str_detect(following, "^\\s$")) return(0L)
 	rest <- graphemes[(index + 1L):length(graphemes)]
 	stop_at <- which(rest == char)[1]
+	if (is.na(stop_at)) length(rest) else stop_at - 1L
+}
+
+# Length of the first word of the description a symbol opens (the mark itself not counted).
+.description_first_word <- function(ann, row, char, occurrence) {
+	graphemes <- helper_text_graphemes_split(ann$text[row])
+	index <- .symbol_index_in_text(graphemes, char, occurrence)
+	if (is.na(index) || index >= length(graphemes)) return(0L)
+	rest <- graphemes[(index + 1L):length(graphemes)]
+	stop_at <- which(stringr::str_detect(rest, "^\\s$") | rest == char)[1]
 	if (is.na(stop_at)) length(rest) else stop_at - 1L
 }
 
