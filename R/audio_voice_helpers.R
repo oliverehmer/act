@@ -18,7 +18,8 @@
 #' method other than \code{wpitch}, or after \code{mcadams}. Then come the
 #' effects, each at most once: \code{telephone}, and \code{vibrato},
 #' \code{tremolo}, \code{robot}, \code{flanger} (each with an optional
-#' \code{strength} from 0 to 1, default 0.8).
+#' \code{strength} from 0 to 1, default 0.8; \code{vibrato} and
+#' \code{tremolo} also with an optional \code{freq} in Hz, default 5).
 #'
 #' @param voice List; the specification.
 #'
@@ -221,7 +222,7 @@ helper_audio_voice_apply <- function(input, output, voice) {
 	range  <- .audio_voice_rule(0, 1)
 	strength <- .audio_voice_rule(0, 1)
 	list(
-		together  = list(factor = .audio_voice_rule(0.5, 1.5, required = TRUE)),
+		together  = list(factor = .audio_voice_rule(0.5, 2, required = TRUE)),
 		shift     = list(timbre = timbre, pitch = pitch, range = range),
 		wtimbre   = list(timbre_from = .audio_voice_rule(0.8, 1.25, required = TRUE),
 		                 timbre_to = .audio_voice_rule(0.8, 1.25, required = TRUE), pitch = pitch),
@@ -233,8 +234,8 @@ helper_audio_voice_apply <- function(input, output, voice) {
 		rbshift   = list(timbre = .audio_voice_rule(0.8, 1.25, required = TRUE), pitch = .audio_voice_rule(0.6, 1.4, required = TRUE)),
 		mcadams   = list(alpha = .audio_voice_rule(0.6, 1, required = TRUE)),
 		telephone = list(),
-		vibrato   = list(strength = strength),
-		tremolo   = list(strength = strength),
+		vibrato   = list(strength = strength, freq = .audio_voice_rule(0.1, 20)),
+		tremolo   = list(strength = strength, freq = .audio_voice_rule(0.1, 20)),
 		robot     = list(strength = strength),
 		flanger   = list(strength = strength))
 }
@@ -248,4 +249,38 @@ helper_audio_voice_apply <- function(input, output, voice) {
 	cli::cli_abort(c("The program {.val {tool}} is needed for this voice and was not found.",
 		"i" = "Set the option {.field {option}} to the program."),
 		class = "act_voice_tool_missing", tool = tool, option = option)
+}
+
+#' Helper: Hum a sound along its pitch
+#'
+#' Writes a hum (Praat \code{To Pitch} and \code{To Sound (hum)}, pitch 75 to
+#' 600 Hz) that follows the pitch of the input, with the loudness of the input
+#' on average. Parts without voice are silent. The words cannot be heard. The
+#' filter graph of the mode \code{"hum"} of \link{helper_audio_filter_parts}
+#' mixes it into the marked ranges.
+#'
+#' @param input Character; path of a sound file (WAV).
+#' @param output Character; path of the WAV to write (mono, 44.1 kHz). An
+#'   existing file is not replaced.
+#'
+#' @return The path of the output, invisibly. A missing Praat ends in an error
+#'   of class \code{act_voice_tool_missing}.
+#'
+#' @export
+#'
+#' @examples
+#' \dontrun{
+#' act::helper_audio_hum_apply("cut.wav", "cut_hum.wav")
+#' }
+#'
+helper_audio_hum_apply <- function(input, output) {
+	if (!file.exists(input)) cli::cli_abort("Sound file {.file {input}} does not exist.")
+	if (file.exists(output)) cli::cli_abort("{.file {output}} exists already, it is not replaced.")
+	if (!helper_audio_voice_tools("praat")) {
+		cli::cli_abort(c("The program {.val praat} is needed for the hum and was not found.",
+			"i" = "Set the option {.field act.path.praat} to the program."),
+			class = "act_voice_tool_missing", tool = "praat", option = "act.path.praat")
+	}
+	.audio_voice_praat_run("voice_hum.praat", input, output, list())
+	invisible(output)
 }

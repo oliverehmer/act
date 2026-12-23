@@ -13,7 +13,8 @@ helper_ffmpeg_args_audio(
   filterComplex = NULL,
   audioMap = "[aout]",
   audioBitrate = getOption("act.ffmpeg.audio.bitrate", "192k"),
-  metadataArgs = NULL
+  metadataArgs = NULL,
+  humInput = NULL
 )
 }
 \arguments{
@@ -39,6 +40,9 @@ option \code{act.ffmpeg.audio.bitrate}.}
 
 \item{metadataArgs}{Character vector or \code{NULL}; further output
 arguments.}
+
+\item{humInput}{Character or \code{NULL}; a sound file that
+\code{filterComplex} reads as \code{[hum:a]}, starting with the output.}
 }
 \value{
 Character vector of FFmpeg arguments.

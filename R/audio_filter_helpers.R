@@ -29,8 +29,10 @@
 #'   from the start of the output) or \code{NULL}: the ranges to anonymize.
 #'   \code{NULL} switches the anonymization off; an empty data frame keeps it
 #'   on without ranges (a distortion with scope \code{"all"} still applies).
-#' @param mode Character; \code{"beep"}, \code{"noise"}, \code{"mute"} or
-#'   \code{"distort"}. Default is the option
+#' @param mode Character; \code{"beep"}, \code{"noise"}, \code{"mute"},
+#'   \code{"distort"} or \code{"hum"} (a hum that follows the pitch; the graph
+#'   then reads \code{[hum:a]}, the hum made by \link{helper_audio_hum_apply},
+#'   see the parameter \code{humInput} of the FFmpeg builders). Default is the option
 #'   \code{act.ffmpeg.audio.anony_filter} (\code{"silence"} is read as
 #'   \code{"mute"}), else \code{"beep"}.
 #' @param strength Numeric between 0 and 1; loudness of beep and noise.
@@ -40,6 +42,11 @@
 #'   \code{scope} (\code{"segments"} or \code{"all"}).
 #' @param beepFreq Numeric; frequency of the beep in Hz. Default is the option
 #'   \code{act.ffmpeg.audio.anony_beep_freq}.
+#' @param loudness Numeric from 0 up; volume of the sound in the ranges for the
+#'   modes \code{"distort"} and \code{"hum"} (1 = as it is).
+#' @param panDone Logical; \code{TRUE} when the sound read by the filter has the
+#'   channel selection and the mix to mono applied already; \code{mono} then only
+#'   sets the layout of the output.
 #'
 #' @return A list with \code{af} (character or \code{NULL}) and \code{graph}
 #'   (character or \code{NULL}); at most one of them is set.
@@ -59,10 +66,13 @@ helper_audio_filter_parts <- function(channel   = "stereo",
                                       mode      = .audio_default_mode(),
                                       strength  = 0.8,
                                       distort   = NULL,
-                                      beepFreq  = getOption("act.ffmpeg.audio.anony_beep_freq", 800)) {
+                                      beepFreq  = getOption("act.ffmpeg.audio.anony_beep_freq", 800),
+                                      loudness  = 1,
+                                      panDone   = FALSE) {
 	mode <- if (identical(mode, "silence")) "mute" else mode
 	ln <- if (isTRUE(normalize) && isTRUE(getOption("act.ffmpeg.audio.normalize", TRUE))) .AUDIO_LOUDNORM else NULL
-	pre <- .audio_channel_pan(channel, mono)
+	pre <- if (isTRUE(panDone)) NULL else .audio_channel_pan(channel, mono)
+	loud <- if (is.null(loudness)) 1 else as.numeric(loudness)
 	pre_str <- if (length(pre)) paste0(pre, ",") else ""
 	tail_ln <- if (is.null(ln)) "[aout]" else paste0("[amixed];[amixed]", ln, "[aout]")
 
@@ -84,6 +94,15 @@ helper_audio_filter_parts <- function(channel   = "stereo",
 		return(list(af = NULL, graph = graph))
 	}
 
+	if (active && mode == "hum") {
+		layout <- sprintf("aformat=channel_layouts=%s", if (isTRUE(mono)) "mono" else "stereo")
+		graph <- sprintf(paste0("[0:a]%saresample=44100,%s,asetnsamples=n=64,volume='if(%s,0,1)':eval=frame[a0];",
+			"[hum:a]aresample=44100,%s,asetnsamples=n=64,volume='if(%s,%.4f,0)':eval=frame[a1];",
+			"[a0][a1]amix=inputs=2:duration=first:normalize=0%s"),
+			pre_str, layout, inrange, layout, inrange, loud, tail_ln)
+		return(list(af = NULL, graph = graph))
+	}
+
 	if (mode == "distort" && enabled) {
 		dist  <- .audio_distort_filter(distort)
 		scope <- distort$scope %||% "segments"
@@ -92,7 +111,7 @@ helper_audio_filter_parts <- function(channel   = "stereo",
 			return(list(af = if (length(parts)) paste(parts, collapse = ",") else NULL, graph = NULL))
 		}
 		if (identical(scope, "all")) {
-			parts <- c(pre, dist, ln)
+			parts <- c(pre, dist, if (loud != 1) sprintf("volume=%.4f", loud), ln)
 			return(list(af = paste(parts, collapse = ","), graph = NULL))
 		}
 		if (!active) {
@@ -101,9 +120,9 @@ helper_audio_filter_parts <- function(channel   = "stereo",
 		}
 		graph <- sprintf(paste0("[0:a]%sasplit=2[c][d];",
 			"[c]aresample=44100,asetnsamples=n=64,volume='if(%s,0,1)':eval=frame[a0];",
-			"[d]%s,asetnsamples=n=64,volume='if(%s,1,0)':eval=frame[a1];",
+			"[d]%s,asetnsamples=n=64,volume='if(%s,%s,0)':eval=frame[a1];",
 			"[a0][a1]amix=inputs=2:duration=first:normalize=0%s"),
-			pre_str, inrange, dist, inrange, tail_ln)
+			pre_str, inrange, dist, inrange, if (loud == 1) "1" else sprintf("%.4f", loud), tail_ln)
 		return(list(af = NULL, graph = graph))
 	}
 
@@ -170,6 +189,9 @@ helper_audio_filter_build <- function(
 	ranges <- if (!is.null(anony_type)) audio_anonymize else NULL
 	mode <- .audio_default_mode()
 	if (is.null(audio_distort)) audio_distort <- .audio_distort_default()
+	if (identical(mode, "hum") && is.data.frame(ranges) && nrow(ranges) > 0) {
+		cli::cli_abort("The mode {.val hum} needs a second sound input, which this builder does not have.")
+	}
 	if (identical(mode, "distort") && is.data.frame(ranges) && nrow(ranges) > 0 &&
 		!nzchar(.audio_distort_filter(audio_distort))) {
 		cli::cli_warn("The mode {.val distort} has no effect switched on in {.arg audio_distort}: the ranges are not anonymized.")

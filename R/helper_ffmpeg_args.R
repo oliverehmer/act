@@ -246,6 +246,13 @@ helper_ffmpeg_args <- function(output,
 #'   \code{"abort"} stops with an error, \code{"encode"} encodes the clip as
 #'   with \code{videoCodecCopy = FALSE} and shows a warning. Default is the
 #'   option \code{act.ffmpeg.video.codec.copy.fail}.
+#' @param audioStartsec Numeric or \code{NULL}; where the sound starts in
+#'   \code{audioInput}, in seconds. \code{NULL} takes \code{startsec}. A file
+#'   holding only the sound of the clip is read from 0. Not with
+#'   \code{videoCodecCopy}.
+#' @param humInput Character or \code{NULL}; a sound file that a filter graph
+#'   reads as \code{[hum:a]}, starting with the clip (see the mode \code{"hum"} of
+#'   \link{helper_audio_filter_parts}).
 #'
 #' @return Character vector of FFmpeg arguments.
 #'
@@ -281,7 +288,9 @@ helper_ffmpeg_args_clip <- function(output,
                                     videoCodecCopy   = FALSE,
                                     withAudio        = TRUE,
                                     videoHardware    = getOption("act.ffmpeg.video.hardware", TRUE),
-                                    videoCodecCopyFail = getOption("act.ffmpeg.video.codec.copy.fail", "abort")) {
+                                    videoCodecCopyFail = getOption("act.ffmpeg.video.codec.copy.fail", "abort"),
+                                    audioStartsec    = NULL,
+                                    humInput         = NULL) {
 	if (missing(output) || length(output) != 1 || is.na(output) || !nzchar(output)) {
 		cli::cli_abort("Parameter {.arg output} is missing.")
 	}
@@ -294,6 +303,10 @@ helper_ffmpeg_args_clip <- function(output,
 	if (isTRUE(videoCodecCopy) && (!is.null(videoFilter) || !is.null(filterComplex))) {
 		cli::cli_abort("{.arg videoCodecCopy} cannot be combined with a filter.")
 	}
+	if (isTRUE(videoCodecCopy) && !is.null(audioStartsec)) {
+		cli::cli_abort("{.arg audioStartsec} cannot be combined with {.arg videoCodecCopy}.")
+	}
+	.ffmpeg_hum_check(filterComplex, humInput)
 	if (length(videoCodecCopyFail) != 1 || !videoCodecCopyFail %in% c("abort", "encode")) {
 		cli::cli_abort("Parameter {.arg videoCodecCopyFail} must be {.val abort} or {.val encode}.")
 	}
@@ -352,8 +365,9 @@ helper_ffmpeg_args_clip <- function(output,
 	audio_rate <- if (audio_aac) .ffmpeg_audio_rate(audio_src) else NA_real_
 	audio_lead <- if (audio_aac) 1024 / (if (is.finite(audio_rate)) audio_rate else 48000) else 0
 	if (isTRUE(withAudio)) {
-		args <- c(args, "-ss", .ffmpeg_seconds(startsec), "-t", .ffmpeg_seconds(duration + audio_lead),
+		args <- c(args, "-ss", .ffmpeg_seconds(audioStartsec %||% startsec), "-t", .ffmpeg_seconds(duration + audio_lead),
 		          if (raw_line) helper_ffmpeg_input_flags(audio_src), "-i", audio_src)
+		if (!is.null(humInput)) args <- c(args, "-i", humInput)
 	}
 	lead_af <- if (audio_lead > 0)
 		sprintf("atrim=start=%s,asetpts=PTS-STARTPTS", .ffmpeg_seconds(audio_lead)) else NULL
@@ -373,6 +387,7 @@ helper_ffmpeg_args_clip <- function(output,
 		if (!is.null(filterComplex)) {
 			fc <- gsub("[0:v]", paste0("[0:v]", trim_vf, ","), filterComplex, fixed = TRUE)
 			fc <- gsub("[0:a]", audio_label, fc, fixed = TRUE)
+			fc <- gsub("[hum:a]", sprintf("[%d:a]", audio_idx + 1L), fc, fixed = TRUE)
 			vmap <- videoMap %||% "[out]"
 			if (!is.null(scale_vf)) {
 				fc <- paste0(fc, ";", vmap, scale_vf, "[vmax]")
@@ -444,6 +459,8 @@ helper_ffmpeg_args_clip <- function(output,
 #'   option \code{act.ffmpeg.audio.bitrate}.
 #' @param metadataArgs Character vector or \code{NULL}; further output
 #'   arguments.
+#' @param humInput Character or \code{NULL}; a sound file that
+#'   \code{filterComplex} reads as \code{[hum:a]}, starting with the output.
 #'
 #' @return Character vector of FFmpeg arguments.
 #'
@@ -464,7 +481,8 @@ helper_ffmpeg_args_audio <- function(output,
                                      filterComplex = NULL,
                                      audioMap      = "[aout]",
                                      audioBitrate  = getOption("act.ffmpeg.audio.bitrate", "192k"),
-                                     metadataArgs  = NULL) {
+                                     metadataArgs  = NULL,
+                                     humInput      = NULL) {
 	if (missing(output) || length(output) != 1 || is.na(output) || !nzchar(output)) {
 		cli::cli_abort("Parameter {.arg output} is missing.")
 	}
@@ -478,13 +496,15 @@ helper_ffmpeg_args_audio <- function(output,
 	if (identical(helper_media_audio_track_exists(input), FALSE)) {
 		cli::cli_abort("{.file {basename(input)}} has no sound track.")
 	}
+	.ffmpeg_hum_check(filterComplex, humInput)
+	if (!is.null(filterComplex)) filterComplex <- gsub("[hum:a]", "[1:a]", filterComplex, fixed = TRUE)
 	raw_line <- identical(getOption("act.media.timeline", "editlist"), "raw")
 	rate     <- .ffmpeg_audio_rate(input)
 	filtered <- !is.null(audioFilter) || !is.null(filterComplex)
 
 	args <- c("-hide_banner", "-loglevel", "error",
 	          "-ss", .ffmpeg_seconds(max(0, as.numeric(startsec))), "-t", .ffmpeg_seconds(as.numeric(duration)),
-	          if (raw_line) helper_ffmpeg_input_flags(input), "-i", input, "-vn")
+	          if (raw_line) helper_ffmpeg_input_flags(input), "-i", input, if (!is.null(humInput)) c("-i", humInput), "-vn")
 	dither_af <- if (out_ext == "m4a") .ffmpeg_audio_dither() else NULL
 	if (!is.null(filterComplex)) {
 		if (!is.null(dither_af)) {
@@ -631,6 +651,14 @@ helper_ffmpeg_input_flags <- function(filePath) {
 	} else {
 		character(0)
 	}
+}
+
+# [hum:a] in a graph and the file for it come only together
+.ffmpeg_hum_check <- function(filterComplex, humInput) {
+	reads <- !is.null(filterComplex) && grepl("[hum:a]", filterComplex, fixed = TRUE)
+	if (reads && is.null(humInput)) cli::cli_abort("The filter graph reads {.val [hum:a]}: give {.arg humInput}.")
+	if (!reads && !is.null(humInput)) cli::cli_abort("{.arg humInput} needs a filter graph that reads {.val [hum:a]}.")
+	invisible(NULL)
 }
 
 .ffmpeg_quality_qv <- function(quality) {

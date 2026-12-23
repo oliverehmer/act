@@ -12,7 +12,9 @@ helper_audio_filter_parts(
   mode = .audio_default_mode(),
   strength = 0.8,
   distort = NULL,
-  beepFreq = getOption("act.ffmpeg.audio.anony_beep_freq", 800)
+  beepFreq = getOption("act.ffmpeg.audio.anony_beep_freq", 800),
+  loudness = 1,
+  panDone = FALSE
 )
 }
 \arguments{
@@ -31,8 +33,10 @@ from the start of the output) or \code{NULL}: the ranges to anonymize.
 \code{NULL} switches the anonymization off; an empty data frame keeps it
 on without ranges (a distortion with scope \code{"all"} still applies).}
 
-\item{mode}{Character; \code{"beep"}, \code{"noise"}, \code{"mute"} or
-\code{"distort"}. Default is the option
+\item{mode}{Character; \code{"beep"}, \code{"noise"}, \code{"mute"},
+\code{"distort"} or \code{"hum"} (a hum that follows the pitch; the graph
+then reads \code{[hum:a]}, the hum made by \link{helper_audio_hum_apply},
+see the parameter \code{humInput} of the FFmpeg builders). Default is the option
 \code{act.ffmpeg.audio.anony_filter} (\code{"silence"} is read as
 \code{"mute"}), else \code{"beep"}.}
 
@@ -45,6 +49,13 @@ on without ranges (a distortion with scope \code{"all"} still applies).}
 
 \item{beepFreq}{Numeric; frequency of the beep in Hz. Default is the option
 \code{act.ffmpeg.audio.anony_beep_freq}.}
+
+\item{loudness}{Numeric from 0 up; volume of the sound in the ranges for the
+modes \code{"distort"} and \code{"hum"} (1 = as it is).}
+
+\item{panDone}{Logical; \code{TRUE} when the sound read by the filter has the
+channel selection and the mix to mono applied already; \code{mono} then only
+sets the layout of the output.}
 }
 \value{
 A list with \code{af} (character or \code{NULL}) and \code{graph}
