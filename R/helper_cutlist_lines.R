@@ -15,7 +15,10 @@
 #'     \link{helper_metadata_exif_argv}; the call is skipped when exiftool is
 #'     not installed.
 #'   \item \code{"mkdir"}: folders to create (with parents).
-#'   \item \code{"rm"}: files to delete (no error when missing).
+#'   \item \code{"rm"}: files to delete (no error when missing). With
+#'     \code{onSuccess = TRUE} in the entry they are deleted only when every
+#'     ffmpeg line before succeeded; otherwise they are kept, so that the
+#'     script can be run again.
 #'   \item \code{"comment"}: one text, written as a comment line.
 #'   \item \code{"echo"}: one text, printed when the script runs.
 #'   \item \code{"script"}: one script file to run.
@@ -57,15 +60,28 @@ helper_cutlist_lines <- function(entries,
                                  header        = FALSE) {
 	os <- match.arg(os)
 	out <- if (os == "win" && isTRUE(header)) c("@echo off", "chcp 65001 >nul") else character(0)
+	# only scripts that ask for it note a failed ffmpeg; cmd keeps variables across called scripts
+	checked <- any(vapply(entries, function(e) isTRUE(e$onSuccess), logical(1)))
+	if (checked) out <- c(out, if (os == "mac") "ACT_FAILED=0" else "set \"ACT_FAILED=\"")
+	failed <- if (os == "mac") " || ACT_FAILED=1" else " || set \"ACT_FAILED=1\""
+	kept   <- "Helper files are kept: ffmpeg reported an error."
 	for (e in entries) {
 		a <- as.character(e$args %||% character(0))
 		line <- switch(e$type,
-			ffmpeg   = .ffmpeg_cmd_line(a, os, executable = executable, inputVariable = inputVariable),
+			ffmpeg   = paste0(.ffmpeg_cmd_line(a, os, executable = executable, inputVariable = inputVariable),
+			                  if (checked) failed),
 			exiftool = .exif_cmd_line(a, os),
 			mkdir    = if (!length(a)) character(0)
 			           else if (os == "mac") paste("mkdir -p", paste(.cutlist_quote(a, "mac"), collapse = " "))
 			           else vapply(.cutlist_quote(a, "win"), function(q) sprintf("if not exist %s mkdir %s", q, q), ""),
 			rm       = if (!length(a)) character(0)
+			           else if (isTRUE(e$onSuccess) && os == "mac")
+			                sprintf("if [ \"$ACT_FAILED\" = 0 ]; then rm -f %s; else echo %s; fi",
+			                        paste(.cutlist_quote(a, "mac"), collapse = " "), shQuote(kept, type = "sh"))
+			           else if (isTRUE(e$onSuccess))
+			                c(sprintf("if not defined ACT_FAILED del /f /q %s 2>nul",
+			                          paste(.cutlist_quote(a, "win"), collapse = " ")),
+			                  paste("if defined ACT_FAILED echo", kept))
 			           else if (os == "mac") paste("rm -f", paste(.cutlist_quote(a, "mac"), collapse = " "))
 			           else paste("del /f /q", paste(.cutlist_quote(a, "win"), collapse = " "), "2>nul"),
 			comment  = if (os == "mac") paste0("#", a[1]) else paste0("REM ", a[1]),

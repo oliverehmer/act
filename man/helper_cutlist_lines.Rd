@@ -50,7 +50,10 @@ Entry types (\code{type}) and their \code{args}:
 \link{helper_metadata_exif_argv}; the call is skipped when exiftool is
 not installed.
 \item \code{"mkdir"}: folders to create (with parents).
-\item \code{"rm"}: files to delete (no error when missing).
+\item \code{"rm"}: files to delete (no error when missing). With
+\code{onSuccess = TRUE} in the entry they are deleted only when every
+ffmpeg line before succeeded; otherwise they are kept, so that the
+script can be run again.
 \item \code{"comment"}: one text, written as a comment line.
 \item \code{"echo"}: one text, printed when the script runs.
 \item \code{"script"}: one script file to run.
