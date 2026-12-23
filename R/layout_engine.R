@@ -3991,7 +3991,7 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 # and filled up to the closing mark, or, when it does not fit there, ending at the
 # closing mark (user 14.12.2026). Returns the lines and where each rest went; NULL
 # when no line moves.
-.rest_under_start <- function(lines, positions, specs, pad, hang, stay) {
+.rest_under_start <- function(lines, positions, specs, pad, hang, stay, edge = Inf) {
 	if (length(lines) < 2L) return(NULL)
 	talk <- "^[\\p{L}\\p{N}]$"
 	moves <- list()
@@ -3999,6 +3999,24 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 		if (li %in% hang || li %in% stay) next
 		up <- positions[positions$line == li - 1L, , drop = FALSE]
 		here <- positions[positions$line == li, , drop = FALSE]
+		# a description that runs on has no closing mark on its lines: its rest stands under its first letter,
+		# or ends at the right edge when it does not fit there (user 23.12.2026, 204_004 "away and leaves->>")
+		if (nrow(up) > 0L && nrow(here) == 0L && is.finite(edge) &&
+		    (li == length(lines) || any(positions$line == li + 1L))) {
+			open <- up[which.max(up$col), , drop = FALSE]
+			up_g <- helper_text_graphemes_split(lines[li - 1L])
+			rest_g <- helper_text_graphemes_split(lines[li])
+			if (open$col >= length(up_g) || !stringr::str_detect(up_g[open$col + 1L], talk)) next
+			body <- helper_text_graphemes_split(stringr::str_trim(paste(rest_g[seq_along(rest_g) > pad], collapse = "")))
+			if (length(body) == 0L || !stringr::str_detect(body[1], talk)) next
+			room <- if (body[length(body)] == ">") 0L else 2L
+			start <- open$col + 1L
+			if (start - 1L + length(body) + room > edge) start <- edge - room - length(body) + 1L
+			if (start <= pad + 1L) next
+			lines[li] <- paste(c(rest_g[seq_len(pad)], rep(" ", start - 1L - pad), body), collapse = "")
+			moves[[length(moves) + 1L]] <- data.frame(li = li, start = start, open = open$col, close = start + length(body), running = TRUE)
+			next
+		}
 		if (nrow(up) == 0L || nrow(here) == 0L) next
 		open <- up[which.max(up$col), , drop = FALSE]
 		close <- here[which.min(here$col), , drop = FALSE]
@@ -4032,7 +4050,7 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 		if (identical(moved, lines[li])) next
 		lines[li] <- moved
 		moves[[length(moves) + 1L]] <- data.frame(li = li, start = start,
-			open = open$col, close = close$col)
+			open = open$col, close = close$col, running = FALSE)
 	}
 	if (length(moves) == 0L) return(NULL)
 	list(lines = lines, moves = do.call(rbind, moves))
@@ -4049,6 +4067,9 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 	for (m in seq_len(nrow(moves))) {
 		at <- which(plan$moved == m)
 		if (length(at) != 1L || at < 2L) { overlaps[m] <- TRUE; next }
+		# the rest of a running description moves only directly under its opening line (packed or not), in the same block
+		if (isTRUE(moves$running[m]) && (plan$group[at - 1L] != plan$group[at] ||
+		    !isTRUE(helper_text_graphemes_split(plan$line[at - 1L])[moves$open[m]] %in% anchor_chars))) { overlaps[m] <- TRUE; next }
 		rest_g <- helper_text_graphemes_split(plan$line[at])
 		up_g <- helper_text_graphemes_split(plan$line[at - 1L])
 		if (any(stringr::str_detect(rest_g[seq_along(rest_g) > moves$close[m]], talk))) {
@@ -4107,7 +4128,7 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 		positions <- extract_anchor_positions(lines_r, anchor_chars)
 		rest <- .rest_under_start(lines_r, positions, specs, nchar(result$prefix_cont[r]),
 			if (!is.null(result$hang_lines)) result$hang_lines[[r]] else integer(0),
-			rest_stay$li[rest_stay$row == r])
+			rest_stay$li[rest_stay$row == r], text_width)
 		if (!is.null(rest)) {
 			lines_r <- rest$lines
 			result$rendered_lines[[r]] <- lines_r
@@ -8768,6 +8789,14 @@ apply_symbol_merge <- function(ann, anchor_char_set, mm_matches = NULL,
 # "((laughs))") end a word; "_" joins words ("o_sea" is one, user 09.12.2026).
 .word_boundary_at <- function(graphemes, index) {
 	g <- graphemes[index]
+	# the quiet sign that closes or opens in the middle of a word is no end of it ("M\u00c1\u00b0*S.", 204_004)
+	if (identical(g, "\u00b0") && index > 1L && index < length(graphemes) &&
+	    stringr::str_detect(graphemes[index - 1L], "^[\\p{L}\\p{N}]$")) {
+		at <- index + 1L
+		while (at < length(graphemes) && !stringr::str_detect(graphemes[at], "^[\\p{L}\\p{N}\\s]$") &&
+		       !(graphemes[at] %in% c("=", "/", ">", "\u00b0", ".", ",", ";", "?", "-", "(", ")", HARD_BREAK_CHAR))) at <- at + 1L
+		if (stringr::str_detect(graphemes[at], "^[\\p{L}\\p{N}]$")) return(FALSE)
+	}
 	if (stringr::str_detect(g, "^\\s$") ||
 	    g %in% c("=", "/", ">", "\u00b0", ".", ",", ";", "?", "-", HARD_BREAK_CHAR)) {
 		return(TRUE)
