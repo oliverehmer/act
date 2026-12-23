@@ -7123,6 +7123,20 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE) {
 				if (nrow(seg_main) == 0) next
 				assignment <- monotone_match(seg_layer$time, seg_main$time,
 				                             row_penalty)
+				# a mark inside the text of a description has no time of its own, only its place in the text. Left
+				# without a partner between two matched marks, it takes the one verbal mark that is free between
+				# theirs (208_037 "+touches ...+ +": the second mark stood under nothing)
+				for (k in which(is.na(assignment))) {
+					if (k >= nrow(seg_layer) || !isTRUE(seg_layer$fragment_end[k] == seg_layer$fragment_end[k + 1L]) ||
+					    !isTRUE(seg_layer$time[k] < seg_layer$fragment_end[k])) next
+					before <- assignment[seq_len(k - 1L)]; before <- before[!is.na(before)]
+					behind <- assignment[k:length(assignment)]; behind <- behind[!is.na(behind)]
+					if (length(before) == 0L || length(behind) == 0L) next
+					free <- setdiff(seq_len(nrow(seg_main)), assignment[!is.na(assignment)])
+					free <- free[free > max(before) & free < min(behind) & seg_main$time[free] >= seg_layer$fragment_start[k] - 0.5 &
+					             seg_main$time[free] <= seg_layer$fragment_end[k] + 0.5]
+					if (length(free) == 1L) assignment[k] <- free
+				}
 				assignment <- .join_seam_twins(assignment, seg_layer, seg_main,
 					ann, mark_chars, handover_tolerance, row_penalty)
 				assignment <- .apply_edge_tie_break(assignment, seg_layer,
@@ -9498,6 +9512,23 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 		                               spans$char_b[sp], spans$occurrence_b[sp],
 		                               fallback = b$index[1] - a$index[1],
 		                               prefix_width = nchar(ann$prefix_cont[main_row]))
+		# the room is measured on the layout before this pass: what another span of the pass has already
+		# inserted between the two marks counts, or two spans that share a gap both widen it (208_037 "+&")
+		if (isTRUE(attr(available, "same_line"))) {
+			positions_0 <- symbol_positions_in_text(text_before[main_row], char_vector)
+			a0 <- positions_0$index[positions_0$char == spans$char_a[sp] & positions_0$occurrence == spans$occurrence_a[sp]][1]
+			b0 <- positions_0$index[positions_0$char == spans$char_b[sp] & positions_0$occurrence == spans$occurrence_b[sp]][1]
+			if (!is.na(a0) && !is.na(b0)) {
+				grown <- (b$index[1] - a$index[1]) - (b0 - a0)
+				if (grown > 0L) {
+					close_before <- attr(available, "close_col")
+					available <- available + grown
+					if (!is.null(close_before)) attr(available, "close_col") <- close_before + grown
+					# served by what the other span inserted: nothing to widen and nothing to give back
+					if (needed <= available) next
+				}
+			}
+		}
 		if (needed < available && isTRUE(attr(available, "same_line"))) {
 			# Overshoot: an earlier cross-line estimate widened the main
 			# further than the widest description needs. Give the surplus
@@ -9581,7 +9612,8 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 						(g_before %in% all_anchor_chars || g_before == ")") &&
 						(g_after %in% all_anchor_chars || g_after == "(")
 					}
-					keep_min <- if (side_free(before, after)) 0L else 1L
+					# two pauses keep their blank (rule 1.3), and so does an overlap bracket: only a mark is a separator of its own
+					keep_min <- if (side_free(before, after) && !(before == ")" && after == "(") && !(before %in% c("[", "]")) && !(after %in% c("[", "]"))) 0L else 1L
 					take <- min(surplus, run_len - keep_min,
 					            other_span_cap(run_start), bracket_cap(run_start))
 					if (take > 0L) {
@@ -9598,7 +9630,24 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			}
 			next
 		}
-		if (!isTRUE(attr(available, "same_line")) && !is.null(preliminary) && is.finite(text_body_width)) {
+		# an opening mark that ends its printed line opens the next line: the description has its line already
+		marks_settled <- FALSE
+		if (!is.null(preliminary) && !is.null(preliminary[[main_row]])) {
+			cache_a <- preliminary[[main_row]]
+			at_a <- cache_a$positions[cache_a$positions$char == spans$char_a[sp] & cache_a$positions$occurrence == spans$occurrence_a[sp], , drop = FALSE]
+			if (nrow(at_a) > 0) {
+				marks_settled <- at_a$col[1] >= nchar(stringr::str_trim(cache_a$lines[at_a$line[1]], side = "right"))
+			}
+		}
+		# a closing mark that begins its printed line closes the line above (rule W3)
+		if (!marks_settled && !is.null(preliminary) && !is.null(preliminary[[main_row]])) {
+			at_b <- cache_a$positions[cache_a$positions$char == spans$char_b[sp] & cache_a$positions$occurrence == spans$occurrence_b[sp], , drop = FALSE]
+			if (nrow(at_b) > 0) {
+				head_b <- helper_text_graphemes_split(stringr::str_sub(cache_a$lines[at_b$line[1]], nchar(ann$prefix_cont[main_row]) + 1L, at_b$col[1] - 1L))
+				marks_settled <- all(head_b %in% c(all_anchor_chars, " "))
+			}
+		}
+		if (!marks_settled && !isTRUE(attr(available, "same_line")) && !is.null(preliminary) && is.finite(text_body_width)) {
 			cache <- preliminary[[main_row]]
 			if (as_rectangle(main_row, spans$char_a[sp]) || is.null(cache) || is.na(spans$description[sp])) next
 			hit_a <- cache$positions[cache$positions$char == spans$char_a[sp] &
@@ -9625,7 +9674,7 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			}
 			moved <- if (is.na(word_start)) character(0) else graphemes[word_start:(line_start - 1L)]
 			# the word comes down only when it leaves at most two fill characters (user 22.12.2026)
-			if (length(moved) > 0L && length(moved) - insert_n <= 2L &&
+			if (length(moved) > 0L && any(stringr::str_detect(moved, "\\p{L}")) && length(moved) - insert_n <= 2L &&
 			    !any(moved %in% c(all_anchor_chars, HARD_BREAK_CHAR, "[", "]")) &&
 			    nchar(cache$lines[hit_b$line[1]]) + length(moved) <= text_body_width) {
 				graphemes <- append(graphemes, HARD_BREAK_CHAR, after = word_start - 1L)
@@ -9660,7 +9709,7 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			graphemes <- helper_text_graphemes_split(ann$text[main_row])
 			at <- a$index[1]
 			# never inside a word: the whole word with its marks comes down
-			while (at > 1L && graphemes[at - 1L] != " ") at <- at - 1L
+			while (at > 1L && !(graphemes[at - 1L] %in% c(" ", HARD_BREAK_CHAR))) at <- at - 1L
 			if (!as_rectangle(main_row, spans$char_a[sp]) && prefix_width + needed + 1L <= text_body_width && at > 1L &&
 			    !any(graphemes[seq_len(at - 1L)][max(1L, at - 2L):(at - 1L)] == HARD_BREAK_CHAR) &&
 			    !all(graphemes[seq_len(at - 1L)] == " ")) {
