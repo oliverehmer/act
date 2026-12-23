@@ -5205,6 +5205,21 @@ tokenize_content <- function(text, whole = Inf, first_room = whole) {
 		k <- k + 1L
 	}
 	tokens <- joined
+	# no printed line begins with a closing bracket (user 23.12.2026): where the bracket did not fit a line as a
+	# whole, the word in front of a "]" goes down with it (208_005 gat "[que uno" / "]:=V[ISte;")
+	glued <- list()
+	for (token in tokens) {
+		count <- length(glued)
+		if (identical(token$type, "word") && identical(token$graphemes[1], "]") && count >= 2L &&
+		    identical(glued[[count]]$type, "space") && identical(glued[[count - 1L]]$type, "word") &&
+		    length(glued[[count - 1L]]$graphemes) + length(glued[[count]]$graphemes) + length(token$graphemes) <= whole) {
+			glued[[count - 1L]] <- list(type = "word", graphemes = c(glued[[count - 1L]]$graphemes, glued[[count]]$graphemes, token$graphemes))
+			glued[[count]] <- NULL
+		} else {
+			glued[[count + 1L]] <- token
+		}
+	}
+	tokens <- glued
 	# GAT latching "=" is a legal break point: the line may end on "=" and
 	# the next one starts with the matching "=" (user rule 2026-08-14).
 	# The "=" stays with the left part, so no space appears at the break.
