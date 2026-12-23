@@ -9486,7 +9486,12 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			}
 			target_index <- min(needed_rest,
 			                    text_body_width - prefix_b - 1L)
-			insert_n <- target_index - b$index[1]
+			# the row may stand indented under an overlap: the mark is then further right than its place in the
+			# text, and blanks counted from the text tore the word over the line (203_023 "MAR_________" / "&ca.")
+			indent_b <- 0L
+			hit_b <- cache$positions[cache$positions$char == spans$char_b[sp] & cache$positions$occurrence == spans$occurrence_b[sp], , drop = FALSE]
+			if (nrow(hit_b) > 0) indent_b <- max(0L, hit_b$col[1] - prefix_b - b$index[1])
+			insert_n <- target_index - (b$index[1] + indent_b)
 			if (insert_n <= 0) next
 			graphemes <- helper_text_graphemes_split(ann$text[main_row])
 			insert_at <- b$index[1] - 1L
