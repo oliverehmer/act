@@ -658,6 +658,9 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		if (!has_anchor_target && isTRUE(ann$is_main[i])) {
 			ann$text[i] <<- apply_speaker_continuation(ann, i, rendered_lines, if (isTRUE(ann$wrap[i])) text_body_width else Inf)
 		}
+		if (has_anchor_target && isTRUE(ann$is_main[i]) && is.finite(text_body_width)) {
+			ann$text[i] <<- .bracket_break_with_partner(ann$text[i], anchor_info$anchors, rendered_lines)
+		}
 		width_i <- if (isTRUE(ann$wrap[i])) text_body_width else Inf
 		# A gesture counts as "started earlier" either by its time stamp or
 		# by the Mondada marker ">>" (annotation cut off at the excerpt
@@ -760,17 +763,54 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	# have to measure the FINAL main layout, otherwise every mark under a
 	# bracket-shifted line is off by the shift (user comment 207_024 K0,
 	# 2026-08-17).
-	for (i in process_order[ann$is_main[process_order]]) render_row(i)
-	if (nrow(pairs) > 0) {
-		rendered_lines <- align_close_bracket_lines(ann, rendered_lines, pairs,
-		                                            text_body_width)
-		for (i in which(ann$is_main)) {
-			if (is.null(rendered_cache[[i]])) next
-			rendered_cache[[i]] <- list(
-				lines     = rendered_lines[[i]],
-				positions = extract_anchor_positions(rendered_lines[[i]],
-				                                     all_anchor_chars))
+	# A row set under its counterpart that runs beyond the edge on the finished main layout: the row above
+	# breaks in front of the word with the bracket (also behind a latch sign) and the main rows are set again.
+	# A break that does not bring the row inside the edge is taken back (user 23.12.2026, 1206_010 line 34).
+	main_order <- process_order[ann$is_main[process_order]]
+	text_given <- ann$text
+	report_given <- length(report_list)
+	room_tried <- character(0)
+	room_closed <- integer(0)
+	room_pending <- NULL
+	repeat {
+		for (i in main_order) render_row(i)
+		if (nrow(pairs) > 0) {
+			rendered_lines <- align_close_bracket_lines(ann, rendered_lines, pairs,
+			                                            text_body_width)
+			for (i in which(ann$is_main)) {
+				if (is.null(rendered_cache[[i]])) next
+				rendered_cache[[i]] <- list(
+					lines     = rendered_lines[[i]],
+					positions = extract_anchor_positions(rendered_lines[[i]],
+					                                     all_anchor_chars))
+			}
 		}
+		if (!is.finite(text_body_width)) break
+		wide <- function(i) any(nchar(rendered_lines[[i]]) > text_body_width)
+		change <- NULL
+		if (!is.null(room_pending)) {
+			if (wide(room_pending$i)) {
+				change <- list(row = room_pending$row, text = room_pending$text)
+				room_closed <- c(room_closed, room_pending$i)
+			}
+			room_pending <- NULL
+		}
+		if (is.null(change) && length(room_tried) < 12L) {
+			for (i in setdiff(main_order, room_closed)) {
+				if (!wide(i)) next
+				back <- .partner_room_break(ann, i, anchor_specs, rendered_lines, text_given, text_body_width, room_tried,
+				                            marks = setdiff(all_anchor_chars, "["))
+				if (is.null(back)) { room_closed <- c(room_closed, i); next }
+				room_tried <- c(room_tried, back$key)
+				room_pending <- list(i = i, row = back$row, text = text_given[back$row])
+				change <- back
+				break
+			}
+		}
+		if (is.null(change)) break
+		text_given[change$row] <- change$text
+		ann$text[main_order] <- text_given[main_order]
+		report_list <- report_list[seq_len(report_given)]
 	}
 	for (i in process_order[!ann$is_main[process_order]]) render_row(i)
 
@@ -6374,8 +6414,8 @@ align_close_bracket_lines <- function(ann, rendered_lines, pairs,
 			if (isTRUE(m$alone)) {
 				return(c(prefix_len + 1L, Inf))
 			}
-			if (isTRUE(m$at_end) && m$trail_fill > 0L) {
-				return(c(m$col - m$trail_fill, m$col))
+			if (isTRUE(m$at_end) && (m$trail_fill > 0L || m$line > 1L)) {
+				return(c(m$col - m$trail_fill, if (m$line > 1L && is.finite(text_body_width)) m$col + max(0L, text_body_width - nchar(line)) else m$col))
 			}
 			if (m$line > 1L && isTRUE(m$only_bracket)) {
 				room <- if (is.finite(text_body_width)) {
@@ -6402,6 +6442,10 @@ align_close_bracket_lines <- function(ann, rendered_lines, pairs,
 				rendered_lines[[row]] <- shift_lone_bracket_line(
 					rendered_lines[[row]], member$line,
 					ann$prefix_cont[row], target)
+				next
+			}
+			if (isTRUE(member$at_end) && member$col < target) {
+				rendered_lines[[row]][member$line] <- paste0(substr(line, 1L, member$col - 1L), strrep(" ", target - member$col), "]")
 				next
 			}
 			if (isTRUE(member$at_end) && member$col > target) {
@@ -6451,6 +6495,78 @@ close_bracket_position <- function(text, open_occurrence, lines) {
 		}
 	}
 	NULL
+}
+
+# A bracket whose counterpart above breaks inside breaks as well: its first line runs no further than the
+# first line of the counterpart, the rest begins at the left text edge (user 23.12.2026, MeryGaby2 lines 09/10).
+.bracket_break_with_partner <- function(text, anchors, rendered_lines) {
+	hit <- which(anchors$char == "[" & anchors$occurrence == 1L & !is.na(anchors$target_col) & !is.na(anchors$source_row))
+	if (length(hit) != 1L) return(text)
+	graphemes <- helper_text_graphemes_split(text)
+	first <- which(graphemes != " ")[1]
+	if (is.na(first) || graphemes[first] != "[" || any(graphemes == HARD_BREAK_CHAR)) return(text)
+	matching <- function(g, from) {
+		depth <- 0L
+		for (k in from:length(g)) {
+			if (g[k] == "[") depth <- depth + 1L
+			if (g[k] == "]") { depth <- depth - 1L; if (depth == 0L) return(k) }
+		}
+		NA_integer_
+	}
+	column <- anchors$target_col[hit]
+	lines <- rendered_lines[[anchors$source_row[hit]]]
+	if (is.null(lines)) return(text)
+	line_at <- which(substr(lines, column, column) == "[")[1]
+	if (is.na(line_at) || line_at >= length(lines)) return(text)
+	above <- helper_text_graphemes_split(lines[line_at])
+	if (!is.na(matching(above, column))) return(text)
+	close <- matching(graphemes, first)
+	if (is.na(close) || column + (close - first) <= length(above)) return(text)
+	blanks <- which(graphemes == " " & seq_along(graphemes) > first & seq_along(graphemes) < close)
+	blanks <- blanks[column + (blanks - first) <= length(above) + 1L]
+	blanks <- blanks[vapply(blanks, function(b) any(graphemes[(b + 1L):(close - 1L)] != " "), TRUE)]
+	if (length(blanks) == 0L) return(text)
+	paste(append(graphemes, HARD_BREAK_CHAR, after = max(blanks)), collapse = "")
+}
+
+.partner_room_break <- function(ann, i, specs, rendered_lines, text_given, width, tried, forced = FALSE, depth = 0L, marks = character(0)) {
+	anchors <- specs[[i]]
+	if (!is.finite(width) || is.null(anchors) || nrow(anchors) == 0L) return(NULL)
+	text <- stringr::str_trim(ann$text[i])
+	if (!startsWith(text, "[")) return(NULL)
+	hit <- which(anchors$char == "[" & anchors$occurrence == 1L & !is.na(anchors$target_col) & !is.na(anchors$source_row))
+	if (length(hit) != 1L) return(NULL)
+	prefix_len <- nchar(ann$prefix_cont[i])
+	tokens <- tokenize_content(text, whole = width - prefix_len)
+	if (length(tokens) == 0L || !identical(tokens[[1]]$type, "word")) return(NULL)
+	need <- length(tokens[[1]]$graphemes)
+	column <- anchors$target_col[hit]
+	# only a row that runs beyond the edge asks for room; the rows above it follow (forced)
+	if (!forced && !any(nchar(rendered_lines[[i]]) > width)) return(NULL)
+	above <- anchors$source_row[hit]
+	key <- paste(above, anchors$source_occurrence[hit])
+	if (key %in% tried || !isTRUE(ann$is_main[above])) return(NULL)
+	graphemes <- helper_text_graphemes_split(text_given[above])
+	position <- which(graphemes == "[")[anchors$source_occurrence[hit]]
+	if (is.na(position)) return(NULL)
+	start <- position
+	while (start > 1L && !graphemes[start - 1L] %in% c(" ", HARD_BREAK_CHAR, "=")) start <- start - 1L
+	if (start <= 1L || graphemes[start - 1L] == HARD_BREAK_CHAR) { if (depth < 4L) return(.partner_room_break(ann, above, specs, rendered_lines, text_given, width, tried, forced = TRUE, depth = depth + 1L, marks = marks)); return(NULL) }
+	if (!any(graphemes[seq_len(start - 1L)] != " ")) { if (depth < 4L) return(.partner_room_break(ann, above, specs, rendered_lines, text_given, width, tried, forced = TRUE, depth = depth + 1L, marks = marks)); return(NULL) }
+	# never inside an overlap bracket or a parenthesis of the row above: their halves stay on one line
+	before <- graphemes[seq_len(start - 1L)]
+	if (sum(before == "[") != sum(before == "]") || sum(before == "(") != sum(before == ")")) { if (depth < 4L) return(.partner_room_break(ann, above, specs, rendered_lines, text_given, width, tried, forced = TRUE, depth = depth + 1L, marks = marks)); return(NULL) }
+	# a multimodal mark behind the break would leave its description without the room it was set for
+	# (206_003 line 135: a rest and a line of dashes below "QUE:[do- $]"): such a row stays as it is
+	if (any(graphemes[start:length(graphemes)] %in% marks)) return(NULL)
+	above_prefix <- nchar(ann$prefix_cont[above])
+	lines <- rendered_lines[[above]]
+	line <- lines[which(vapply(lines, function(l) identical(substr(l, column, column), "["), TRUE))[1]]
+	if (is.na(line)) return(NULL)
+	word_at <- column - (position - start)
+	if (!nzchar(stringr::str_trim(substr(line, above_prefix + 1L, word_at - 1L)))) return(NULL)
+	if (!forced && above_prefix + (position - start) + need > width) return(NULL)
+	list(row = above, key = key, text = paste(append(graphemes, HARD_BREAK_CHAR, after = start - 1L), collapse = ""))
 }
 
 shift_lone_bracket_line <- function(lines, line_index, prefix_cont, target_col) {
