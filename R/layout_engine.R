@@ -772,6 +772,9 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	room_tried <- character(0)
 	room_closed <- integer(0)
 	room_pending <- NULL
+	layer_order <- process_order[!ann$is_main[process_order]]
+	edge_tried <- character(0)
+	edge_pending <- NULL
 	repeat {
 		for (i in main_order) render_row(i)
 		if (nrow(pairs) > 0) {
@@ -785,13 +788,17 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 					                                     all_anchor_chars))
 			}
 		}
-		if (!is.finite(text_body_width)) break
+		if (!is.finite(text_body_width)) {
+			# no edge, no net: the layer rows are set once (left out, a print without width limit lost them)
+			for (i in layer_order) render_row(i)
+			break
+		}
 		wide <- function(i) any(nchar(rendered_lines[[i]]) > text_body_width)
 		change <- NULL
 		if (!is.null(room_pending)) {
 			if (wide(room_pending$i)) {
 				change <- list(row = room_pending$row, text = room_pending$text)
-				room_closed <- c(room_closed, room_pending$i)
+				# the row may ask again with its next bracket; a place tried is not tried twice
 			}
 			room_pending <- NULL
 		}
@@ -807,12 +814,35 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 				break
 			}
 		}
+		if (!is.null(change)) {
+			text_given[change$row] <- change$text
+			ann$text[main_order] <- text_given[main_order]
+			report_list <- report_list[seq_len(report_given)]
+			next
+		}
+		# The layer rows are set on the finished main layout. A description that still runs beyond the edge there
+		# (its mark moved after the break rule was asked: room for glosses, a mark the verbal line lacks) makes the
+		# verbal line break in front of its mark, and everything is set again; a break without gain is taken back.
+		for (i in layer_order) render_row(i)
+		wide_lines <- sum(vapply(rendered_lines, function(l) sum(nchar(l) > text_body_width), integer(1)))
+		if (!is.null(edge_pending)) {
+			if (wide_lines >= edge_pending$wide) change <- list(row = edge_pending$row, text = edge_pending$text)
+			edge_pending <- NULL
+		}
+		if (is.null(change) && wide_lines > 0L && length(edge_tried) < 12L) {
+			back <- .description_edge_break(ann, layer_order, rendered_lines, rendered_cache, anchor_specs, text_given,
+			                                text_body_width, edge_tried, all_anchor_chars)
+			if (!is.null(back)) {
+				edge_tried <- c(edge_tried, back$key)
+				edge_pending <- list(row = back$row, text = text_given[back$row], wide = wide_lines)
+				change <- back
+			}
+		}
 		if (is.null(change)) break
 		text_given[change$row] <- change$text
-		ann$text[main_order] <- text_given[main_order]
+		ann$text <- text_given
 		report_list <- report_list[seq_len(report_given)]
 	}
-	for (i in process_order[!ann$is_main[process_order]]) render_row(i)
 
 	ann$rendered_lines <- rendered_lines
 	ann$plain_line_targets <- plain_targets
@@ -829,6 +859,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	ann <- indented$ann
 	if (!is.null(report_so_far)) report_list <- list(indented$report)
 	ann <- .pad_lone_symbol_lines(ann, all_anchor_chars, lone_symbol_fill)
+	ann <- .last_word_down_after_shift(ann, text_body_width)
 	# Both steps above can shift a verbal line to the right; the rows with
 	# anchors move with it, the joined plain rows (translation, gloss) have
 	# none and were set on the line before the shift: they are set again on
@@ -6545,12 +6576,92 @@ close_bracket_position <- function(text, open_occurrence, lines) {
 	paste(append(graphemes, HARD_BREAK_CHAR, after = max(blanks)), collapse = "")
 }
 
-.partner_room_break <- function(ann, i, specs, rendered_lines, text_given, width, tried, forced = FALSE, depth = 0L, marks = character(0)) {
+# The first description that runs beyond the edge on the finished layout: where the verbal line breaks so that
+# its mark begins a new line. In front of the marks standing with it, in front of the word a mark stands in, and
+# in front of the word before a run of pauses when only pauses and marks follow up to the end of the line (a
+# line of nothing but pauses and marks is not made). NULL when there is none or every place was tried.
+.description_edge_break <- function(ann, layer_order, rendered_lines, rendered_cache, specs, text_given, width, tried, marks) {
+	pause <- "\\((\\d+[.,]\\d+|\\.|-+)\\)"
+	for (r in layer_order) {
+		anchors <- specs[[r]]
+		if (is.null(anchors) || nrow(anchors) == 0L) next
+		for (line in rendered_lines[[r]][nchar(rendered_lines[[r]]) > width]) {
+			line_g <- helper_text_graphemes_split(line)
+			for (at in rev(which(line_g %in% marks & seq_along(line_g) < length(line_g)))) {
+				if (!stringr::str_detect(paste(line_g[(at + 1L):length(line_g)], collapse = ""), "[\\p{L}\\p{N}]")) next
+				# a figure number is no description
+				if (identical(line_g[at], getOption("act.layout.figure.char", "#"))) next
+				for (main_row in unique(anchors$source_row[anchors$char == line_g[at] & !is.na(anchors$source_row)])) {
+					cache <- rendered_cache[[main_row]]
+					if (is.null(cache) || is.null(cache$positions) || !isTRUE(ann$is_main[main_row])) next
+					hit <- cache$positions[cache$positions$char == line_g[at] & cache$positions$col == at, , drop = FALSE]
+					for (h in rev(seq_len(nrow(hit)))) {
+						graphemes <- helper_text_graphemes_split(text_given[main_row])
+						index <- .symbol_index_in_text(graphemes, hit$char[h], hit$occurrence[h])
+						if (is.na(index) || index <= 1L) next
+						start <- index
+						while (start > 1L && graphemes[start - 1L] %in% marks) start <- start - 1L
+						main_line <- cache$lines[hit$line[h]]
+						behind <- stringr::str_remove_all(stringr::str_sub(main_line, at + 1L), pause)
+						last <- index
+						while (last < length(graphemes) && graphemes[last + 1L] %in% marks) last <- last + 1L
+						in_word <- last < length(graphemes) && !stringr::str_detect(graphemes[last + 1L], "^\\s$")
+						if (all(helper_text_graphemes_split(behind) %in% c(marks, " "))) {
+							before <- paste(graphemes[seq_len(start - 1L)], collapse = "")
+							run <- stringr::str_extract(before, paste0("(", pause, "|\\s)*$"))
+							start <- start - length(helper_text_graphemes_split(run))
+							while (start > 1L && graphemes[start] %in% marks) start <- start - 1L
+							in_word <- TRUE
+						}
+						while (in_word && start > 1L && !stringr::str_detect(graphemes[start - 1L], "^\\s$") &&
+						       graphemes[start - 1L] != HARD_BREAK_CHAR) start <- start - 1L
+						if (start <= 1L || graphemes[start - 1L] == HARD_BREAK_CHAR) next
+						before <- graphemes[seq_len(start - 1L)]
+						if (!any(before != " ") || sum(before == "[") > sum(before == "]")) next
+						key <- paste(main_row, start)
+						if (key %in% tried) next
+						return(list(row = main_row, key = key,
+						            text = paste(append(graphemes, HARD_BREAK_CHAR, after = start - 1L), collapse = "")))
+					}
+				}
+			}
+		}
+	}
+	NULL
+}
+
+.partner_room_break <- function(ann, i, specs, rendered_lines, text_given, width, tried, forced = FALSE, depth = 0L, marks = character(0), bracket = NA_integer_) {
 	anchors <- specs[[i]]
 	if (!is.finite(width) || is.null(anchors) || nrow(anchors) == 0L) return(NULL)
 	text <- stringr::str_trim(ann$text[i])
+	# The row asks with its first bracket, then with the bracket that heads its line beyond the edge: in a merged
+	# turn that one is not the first of its row (208_006 line 31, nccsp05_005 line 12). A row asked to give way
+	# is taken by its first bracket.
+	if (forced) bracket <- 1L
+	if (is.na(bracket)) {
+		lines_own <- rendered_lines[[i]]
+		wide_line <- which(nchar(lines_own) > width)[1]
+		if (is.na(wide_line)) return(NULL)
+		heading <- if (startsWith(stringr::str_trim(substring(lines_own[wide_line], nchar(ann$prefix_cont[i]) + 1L)), "[")) {
+			sum(stringr::str_count(lines_own[seq_len(wide_line - 1L)], stringr::fixed("["))) + 1L
+		} else {
+			integer(0)
+		}
+		for (candidate in unique(c(1L, heading))) {
+			back <- .partner_room_break(ann, i, specs, rendered_lines, text_given, width, tried, marks = marks, bracket = candidate)
+			if (!is.null(back)) return(back)
+		}
+		return(NULL)
+	}
+	if (!forced) {
+		own <- helper_text_graphemes_split(text)
+		from <- which(own == "[")[bracket]
+		if (is.na(from) || (bracket == 1L && from > 1L && !startsWith(stringr::str_trim(paste(own, collapse = "")), "[") &&
+		    !any(nchar(rendered_lines[[i]]) > width))) return(NULL)
+		text <- paste(own[from:length(own)], collapse = "")
+	}
 	if (!startsWith(text, "[")) return(NULL)
-	hit <- which(anchors$char == "[" & anchors$occurrence == 1L & !is.na(anchors$target_col) & !is.na(anchors$source_row))
+	hit <- which(anchors$char == "[" & anchors$occurrence == bracket & !is.na(anchors$target_col) & !is.na(anchors$source_row))
 	if (length(hit) != 1L) return(NULL)
 	prefix_len <- nchar(ann$prefix_cont[i])
 	tokens <- tokenize_content(text, whole = width - prefix_len)
@@ -6571,7 +6682,8 @@ close_bracket_position <- function(text, open_occurrence, lines) {
 	if (!any(graphemes[seq_len(start - 1L)] != " ")) { if (depth < 4L) return(.partner_room_break(ann, above, specs, rendered_lines, text_given, width, tried, forced = TRUE, depth = depth + 1L, marks = marks)); return(NULL) }
 	# never inside an overlap bracket or a parenthesis of the row above: their halves stay on one line
 	before <- graphemes[seq_len(start - 1L)]
-	if (sum(before == "[") != sum(before == "]") || sum(before == "(") != sum(before == ")")) { if (depth < 4L) return(.partner_room_break(ann, above, specs, rendered_lines, text_given, width, tried, forced = TRUE, depth = depth + 1L, marks = marks)); return(NULL) }
+	# open means more opening than closing signs: a closing one too many further up in a long turn (a typo, a smiley) is no open one
+	if (sum(before == "[") > sum(before == "]") || sum(before == "(") > sum(before == ")")) { if (depth < 4L) return(.partner_room_break(ann, above, specs, rendered_lines, text_given, width, tried, forced = TRUE, depth = depth + 1L, marks = marks)); return(NULL) }
 	# a multimodal mark behind the break would leave its description without the room it was set for
 	# (206_003 line 135: a rest and a line of dashes below "QUE:[do- $]"): such a row stays as it is
 	if (any(graphemes[start:length(graphemes)] %in% marks)) return(NULL)
@@ -6583,6 +6695,38 @@ close_bracket_position <- function(text, open_occurrence, lines) {
 	if (!nzchar(stringr::str_trim(substr(line, above_prefix + 1L, word_at - 1L)))) return(NULL)
 	if (!forced && above_prefix + (position - start) + need > width) return(NULL)
 	list(row = above, key = key, text = paste(append(graphemes, HARD_BREAK_CHAR, after = start - 1L), collapse = ""))
+}
+
+# A verbal line that begins with a mark is set in by the lead-in of its layer rows after these were wrapped:
+# a layer line that ended at the edge with its continuation arrow then ran beyond it (204_027 line 15:
+# "|steps forward->" to column 67). Its last word goes down to the rest of the description on the next
+# line, where it takes the place of fill (user 23.12.2026).
+.last_word_down_after_shift <- function(ann, width) {
+	if (!is.finite(width)) return(ann)
+	for (r in which(!ann$is_main)) {
+		lines <- ann$rendered_lines[[r]]
+		if (length(lines) < 2L) next
+		prefix_len <- nchar(ann$prefix_cont[r])
+		for (k in seq_len(length(lines) - 1L)) {
+			if (nchar(lines[k]) <= width) next
+			word <- stringr::str_match(lines[k], " ([\\p{L}\\p{N}']+)->$")[1, 2]
+			if (is.na(word)) next
+			below <- lines[k + 1L]
+			body <- substring(below, prefix_len + 1L)
+			if (!stringr::str_detect(body, "^[\\p{L}\\p{N}]")) next
+			fill <- stringr::str_locate(body, paste0("[-=.,]{", nchar(word) + 1L, ",}"))[1, 1]
+			if (is.na(fill)) {
+				if (nchar(below) + nchar(word) + 1L > width || !stringr::str_detect(body, "[\\p{L}\\p{N}]$")) next
+				body <- paste(word, body)
+			} else {
+				body <- paste0(word, " ", substr(body, 1L, fill - 1L), substring(body, fill + nchar(word) + 1L))
+			}
+			lines[k] <- sub(" [^ ]+->$", "->", lines[k])
+			lines[k + 1L] <- paste0(substr(below, 1L, prefix_len), body)
+		}
+		ann$rendered_lines[[r]] <- lines
+	}
+	ann
 }
 
 shift_lone_bracket_line <- function(lines, line_index, prefix_cont, target_col) {
