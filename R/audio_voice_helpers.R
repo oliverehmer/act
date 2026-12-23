@@ -222,7 +222,7 @@ helper_audio_voice_apply <- function(input, output, voice) {
 	range  <- .audio_voice_rule(0, 1)
 	strength <- .audio_voice_rule(0, 1)
 	list(
-		together  = list(factor = .audio_voice_rule(0.5, 2, required = TRUE)),
+		together  = list(factor = .audio_voice_rule(0.5, 1.5, required = TRUE)),
 		shift     = list(timbre = timbre, pitch = pitch, range = range),
 		wtimbre   = list(timbre_from = .audio_voice_rule(0.8, 1.25, required = TRUE),
 		                 timbre_to = .audio_voice_rule(0.8, 1.25, required = TRUE), pitch = pitch),
