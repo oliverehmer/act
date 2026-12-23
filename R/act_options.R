@@ -244,6 +244,11 @@
 		group       = "tier",
 		description = "Tier types a transcript profile can refer to instead of a pattern (named vector: type = pattern), e.g. c(cut = \"(?i)^(cut.*)(#.*)?$\"); empty: profiles with such references cannot be read"
 	),
+	act.character.lists = list(
+		value       = character(0),
+		group       = "layout",
+		description = "Patterns of the word lists a character style of a transcript profile can name instead of a pattern (\"applies\": \"list\", \"list\": <name>; named vector: name = pattern), set by the package that defines the list; a list missing here marks nothing"
+	),
 	act.style.template = list(
 		value       = "",
 		group       = "layout",

@@ -26,7 +26,11 @@
 # of the Word file.
 # Returns the document, the names of the created styles and the character
 # rules (pattern + style id) for the lines.
-.docx_profile_styles <- function(doc, profile, symbol_chars = character(0)) {
+# lines: the printed lines (columns text, style = name of their tier style);
+# a character style limited to some lines (key lines) comes into the Word
+# file only when one of them holds a match, so a transcript without such
+# lines stays as it was. NULL (a file with the styles only): every style.
+.docx_profile_styles <- function(doc, profile, symbol_chars = character(0), lines = NULL) {
 	styles_file <- file.path(doc$package_dir, "word", "styles.xml")
 	xml <- xml2::read_xml(styles_file)
 	from_profile <- identical(profile$word$look, "profile")
@@ -42,6 +46,7 @@
 		if (identical(s$role, "normal") || !nzchar(s$word)) next
 		if (!nzchar(s$role) && !isTRUE(s$active)) next
 		type <- if (identical(s$type, "character")) "character" else "paragraph"
+		if (type == "character" && !.docx_character_style_used(s, lines)) next
 		node <- .docx_style_node(xml, s$word, type)
 		exists <- !inherits(node, "xml_missing")
 		if (!exists) {
@@ -54,7 +59,10 @@
 		}
 		override <- profile$file.override[[s$name]]
 		if (look_last[i]) {
-			if (from_profile || !exists || s$word %in% created) .docx_style_appearance(node, s, type)
+			if (from_profile || !exists || s$word %in% created) {
+				.docx_style_appearance(node, s, type)
+				if (type == "character" && !is.null(s$small.caps)) .docx_style_small_caps(node, s$small.caps)
+			}
 			else if (length(override) > 0) .docx_style_appearance(node, s, type, keys = override)
 		}
 		if (type == "character") {
@@ -62,7 +70,7 @@
 			if (!is.na(pattern) && nzchar(pattern)) {
 				rules[[length(rules) + 1]] <- list(pattern = pattern, style_id = xml2::xml_attr(node, "styleId"),
 				                                   symbols = identical(s$applies, "symbols"),
-				                                   bold = s$bold, italic = s$italic)
+				                                   bold = s$bold, italic = s$italic, lines = s$lines)
 			}
 		}
 	}
@@ -71,6 +79,23 @@
 	read_styles <- utils::getFromNamespace("read_docx_styles", "officer")
 	doc$styles <- read_styles(doc$package_dir)
 	list(doc = doc, created = unique(created), rules = rules)
+}
+
+# Whether a character style goes into the Word file: always, unless it is
+# limited to some lines; then only when such a line holds a match.
+.docx_character_style_used <- function(s, lines) {
+	if (length(s$lines) == 0 || is.null(lines)) return(TRUE)
+	if (identical(s$applies, "symbols") || is.na(s$pattern) || !nzchar(s$pattern)) return(FALSE)
+	mine <- lines$style %in% s$lines & !is.na(lines$text)
+	any(tryCatch(stringr::str_detect(lines$text[mine], s$pattern), error = function(e) FALSE) %in% TRUE)
+}
+
+# Word shrinks only lower-case letters to small capitals: the text keeps its case.
+.docx_style_small_caps <- function(node, value) {
+	rpr <- .docx_child_ensure(node, "rPr")
+	xml2::xml_remove(xml2::xml_find_all(rpr, "w:smallCaps"))
+	.docx_xml_add(rpr, "smallCaps", list(val = if (isTRUE(value)) "1" else "0"), .DOCX_RPR_ORDER)
+	invisible(node)
 }
 
 .docx_symbol_class <- function(symbol_chars) {
@@ -315,7 +340,10 @@ to_wml.act_run_symbol <- function(x, add_ns = FALSE, ...) {
 
 # The rules of one line: in a layer line the symbols take the style of that layer.
 # All layers in one style: also a symbol of a verbal line no anchor names takes it.
-.docx_rules_of_row <- function(rules, layer_styles, tier) {
+# line_style: the name of the tier style of the line; a rule limited to other
+# lines (key lines of its character style) does not hold there.
+.docx_rules_of_row <- function(rules, layer_styles, tier, line_style = NULL) {
+	if (!is.null(line_style)) rules <- Filter(function(r) length(r$lines) == 0 || line_style %in% r$lines, rules)
 	if (is.null(layer_styles)) return(rules)
 	style <- if (!is.na(layer_styles[tier])) layer_styles[[tier]] else if (length(unique(layer_styles)) == 1L) layer_styles[[1]] else NA_character_
 	if (is.na(style)) return(rules)
