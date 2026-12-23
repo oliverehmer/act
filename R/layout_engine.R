@@ -10382,6 +10382,7 @@ detect_bracket_filler_new <- function(bracket_content, default_filler,
 
 prepare_annotations_new <- function(t, l, layout_mode = "gat",
                                     fig_replace = TRUE,
+                                    fig_zero = "two",
                                     fig_tier_regex = getOption("act.tier.stills.name.regex", "^stills(#|$)"),
                                     main_tier_names = NULL,
                                     align_chars = NULL,
@@ -10752,6 +10753,12 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 			id_digits <- stringr::str_extract(
 				stringr::str_trim(ann$content_render[i]), "[0-9]+$")
 			number <- if (!is.na(id_digits)) id_digits else as.character(fig_counter)
+			# leading zero of the figure number (profile field fig.zero, user 23.12.2026): "two" always two
+			# digits, "none" no leading zero, "name" the digits as the still id has them
+			if (!identical(fig_zero, "name")) {
+				number <- stringr::str_remove(number, "^0+(?=[0-9])")
+				if (!identical(fig_zero, "none")) number <- stringr::str_pad(number, 2L, pad = "0")
+			}
 			ann$content_render[i] <- paste0(figure_mark, number)
 		}
 	}
@@ -11736,6 +11743,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 	timeToleranceGesture <- advanced$tolerance.gesture
 	prep <- prepare_annotations_new(t, l, layout_mode = layout_mode,
 	                                fig_replace = advanced$fig.replace,
+	                                fig_zero = advanced$fig.zero,
 	                                fig_tier_regex = getOption("act.tier.stills.name.regex", "^stills(#|$)"),
 	                                main_tier_names = mainTierNames,
 	                                align_chars = alignChars,
@@ -11758,7 +11766,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 }
 
 # Writes the figure caption on the finished figure lines (user 22.12.2026):
-# numbers without a leading zero; every label with the caption when all of a
+# every label with the caption when all of a
 # line have room (normal, else flipped); else the short labels stay and the
 # first one with room carries the caption once. Never a second row, the mark
 # keeps its column.
@@ -11781,7 +11789,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 		texts <- stringr::str_sub(body, found[, 1], found[, 2])
 		normal <- stringr::str_starts(texts, stringr::fixed(mark))
 		column <- pad + ifelse(normal, found[, 1], found[, 2])
-		number <- stringr::str_remove(stringr::str_remove_all(texts, quoted), "^0+(?=[0-9])")
+		number <- stringr::str_remove_all(texts, quoted)
 		digits <- nchar(number)
 		short_from <- ifelse(normal, column, column - digits)
 		short_to <- ifelse(normal, column + digits, column)
@@ -12156,6 +12164,7 @@ helper_layout_render <- function(t,
 	run <- function(number_width_min) {
 		prep <- prepare_annotations_new(t, l, layout_mode = layout_mode,
 		                                fig_replace = advanced$fig.replace,
+		                                fig_zero = advanced$fig.zero,
 		                                fig_tier_regex = getOption("act.tier.stills.name.regex", "^stills(#|$)"),
 		                                main_tier_names = mainTierNames,
 		                                align_chars = alignChars,
