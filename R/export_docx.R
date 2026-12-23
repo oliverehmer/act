@@ -33,6 +33,7 @@
 #' @param style Transcript profile: the name of a profile, the path of a profile file or a profile read with \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.
 #' @param headerTable Data frame or \code{NULL}; a small table put right after the preface (e.g. a status table to tick). The column names are the head row, every row of the data frame a table row, all cells as text. The cells take the Word style of the preface, the columns fit their text. \code{NULL} adds no table.
 #' @param symbolOrder Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them (closing ones first, then the others in this order, characters of point tiers last). The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.
+#' @param layoutRendered List or \code{NULL}; the result of \code{\link{helper_layout_render}} for the same transcript, filters, tiers, arrow, profile and symbol order. \code{NULL} computes the alignment; a result that is given is used as it is, so a second export of the same input does not align again. The caller has to make sure that it comes from the same input.
 #'
 #' @return Officer doc; transcript as object from library officer.
 #'
@@ -63,7 +64,8 @@ export_docx <- function (   t,
 							alignModes                   = NULL,
 							style                        = NULL,
 							headerTable                  = NULL,
-							symbolOrder                  = NULL
+							symbolOrder                  = NULL,
+							layoutRendered               = NULL
 ) {
 	.assert_transcript(t, missing = missing(t))
 	l <- .style_layout(style)
@@ -94,29 +96,48 @@ export_docx <- function (   t,
 		paste0("__", names(templates))
 	}
 
-	rendered <- .layout_render(t, l,
-		filterTierNames       = filterTierNames,
-		filterSectionStartsec = filterSectionStartsec,
-		filterSectionEndsec   = filterSectionEndsec,
-		layerOrder            = layerOrder,
-		mainTierNames         = mainTierNames,
-		alignChars            = alignChars,
-		alignModes            = alignModes,
-		insertArrowStartsec   = insertArrowStartsec,
-		insertArrowEndsec     = insertArrowEndsec,
-		insertArrowTierName   = insertArrowTierName,
-		symbolOrder           = symbolOrder)
+	if (!is.null(layoutRendered)) {
+		needed <- c("plan", "result", "transcript", "engineWidth", "layoutMode", "anchors")
+		if (!is.list(layoutRendered) || !all(needed %in% names(layoutRendered))) {
+			cli::cli_abort("{.arg layoutRendered} must be a result of {.fn act::helper_layout_render}.")
+		}
+		rendered <- layoutRendered
+	} else {
+		rendered <- .layout_render(t, l,
+			filterTierNames       = filterTierNames,
+			filterSectionStartsec = filterSectionStartsec,
+			filterSectionEndsec   = filterSectionEndsec,
+			layerOrder            = layerOrder,
+			mainTierNames         = mainTierNames,
+			alignChars            = alignChars,
+			alignModes            = alignModes,
+			insertArrowStartsec   = insertArrowStartsec,
+			insertArrowEndsec     = insertArrowEndsec,
+			insertArrowTierName   = insertArrowTierName,
+			symbolOrder           = symbolOrder)
+	}
 	t <- rendered$transcript
 	plan <- rendered$plan
 	result <- rendered$result
 	mondada <- identical(rendered$layoutMode, "mondada")
 
 	symbol_chars <- .docx_symbol_chars(result)
+	# the tier style of every printed line: a character style can be limited to the lines of some tier styles
+	row_style <- if (is.null(result)) character(0) else {
+		tiers <- as.character(result$tierName)
+		tier_names <- unique(tiers)
+		style_of_tier <- vapply(tier_names, function(tn) .style_tier(profile, tn)$name, character(1))
+		unname(style_of_tier[match(tiers, tier_names)])
+	}
+	printed <- if (is.null(result)) NULL else {
+		shown <- result$show[plan$row] %in% TRUE
+		data.frame(text = plan$line[shown], style = row_style[plan$row[shown]], stringsAsFactors = FALSE)
+	}
 
 	results <- list()
 	for (template_idx in seq_along(templates)) {
 	doc <- officer::read_docx(path = templates[template_idx])
-	from_profile <- .docx_profile_styles(doc, profile, symbol_chars)
+	from_profile <- .docx_profile_styles(doc, profile, symbol_chars, lines = printed)
 	doc <- from_profile$doc
 	character_rules <- from_profile$rules
 	layer_symbols <- .docx_layer_symbol_styles(doc, profile, result, plan, rendered$anchors, character_rules)
@@ -155,7 +176,7 @@ export_docx <- function (   t,
 			}
 			if (isTRUE(result$show[row_p])) {
 				.docx_add_line_rules(paragraphs, plan$line[p], result$style[row_p],
-				                     .docx_rules_of_row(character_rules, layer_symbols$styles, as.character(result$tierName[row_p])),
+				                     .docx_rules_of_row(character_rules, layer_symbols$styles, as.character(result$tierName[row_p]), line_style = row_style[row_p]),
 				                     owners = .docx_symbol_owners(layer_symbols$styles, rendered$anchors, row_p, line_in_row[p], plan$line[p]))
 				if (isTRUE(result$is_main[row_p])) previous_main_row <- row_p
 				emitted_any <- TRUE

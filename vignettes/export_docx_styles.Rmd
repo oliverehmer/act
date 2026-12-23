@@ -102,6 +102,7 @@ tiers stay although they match the exclude pattern), `arrow` and `arrow.shape`
 | `min.description` | `10` | Minimum room (characters) for a description before the verbal line breaks early. |
 | `max.span.blocks` | `3` | Blocks a description may span before it is cut with a resume arrow. |
 | `fig.replace` | `true` | Replace the content of picture tiers by a number mark. |
+| `fig.zero` | `"name"` | Leading zero of the figure number: `"name"` the digits as the still id has them, `"two"` always two digits (`#01`), `"none"` no leading zero (`#1`). |
 
 Which tiers are picture tiers and which are the catch-all multimodal tiers
 (they align on the symbols of all other multimodal tiers) is not part of the
@@ -140,9 +141,24 @@ character by character.
 | `join.separator` | With `join`: put between the parts (e.g. `","` gives `"one, two"`); empty means only a space. No separator after a part that already ends in punctuation. |
 
 **Character styles** (`"type": "character"`) format parts of a line.
-`applies` is `"symbols"` (the multimodal symbols of the layer tiers) or
-`"pattern"` (the matches of `pattern`). With `from.layer` the symbols take
-color, bold and italic of the layer line they belong to.
+`applies` is `"symbols"` (the multimodal symbols of the layer tiers),
+`"pattern"` (the matches of `pattern`) or `"list"` (the words of a list named
+in `list`; its pattern comes from the option `act.character.lists`, a named
+vector list = pattern set by the package that defines the list, e.g. the
+gloss abbreviations of mica; a list missing there marks nothing). With
+`from.layer` the symbols take color, bold and italic of the layer line they
+belong to. `lines` limits the style to the lines of the tier styles it names
+(e.g. `["Glossing"]`); such a style comes into the Word file only when the
+transcript has a matching line. `small.caps` (`true`) prints the matches in
+small capitals: only lower-case letters change, so the text keeps its case
+(write the abbreviations in lower case to see them as small capitals). Word's
+own small capitals are narrower than the other letters, and a gloss would move
+away from its word; in a monospaced font act therefore writes upper case at
+about 80 % of the size of the line with a character spacing, so every
+character stays exactly as wide as one of the line. The size and the spacing
+come from the font and size of the lines (measured with the font installed on
+the computer); a font that is not monospaced or not installed keeps Word's
+small capitals.
 When two character styles match the same characters, the lower one wins.
 
 ```json

@@ -113,7 +113,7 @@ helper_style_docx <- function(style, pathOutput, templatePath = NULL, symbolChar
 #'
 #' @param style Style profile; see \code{helper_style_read}.
 #'
-#' @return Data.frame with one row per style: \code{name}, \code{type}, \code{role}, \code{active}, \code{word}, \code{pattern}, \code{applies}, and \code{font}, \code{size}, \code{color}, \code{background}, \code{italic}, \code{bold} (\code{NA} where nothing is set).
+#' @return Data.frame with one row per style: \code{name}, \code{type}, \code{role}, \code{active}, \code{word}, \code{pattern}, \code{applies}, for character styles \code{list}, \code{lines} (the names of the tier styles it is limited to, joined by \code{"|"}; empty = every line) and \code{small.caps}, and \code{font}, \code{size}, \code{color}, \code{background}, \code{italic}, \code{bold} (\code{NA} where nothing is set).
 #'
 #' @export
 helper_style_appearance <- function(style) {
@@ -123,6 +123,8 @@ helper_style_appearance <- function(style) {
 		data.frame(
 			name = s$name, type = s$type, role = s$role, active = isTRUE(s$active), word = s$word,
 			pattern = .style_chr(s$pattern), tiers = .style_chr(s$tiers), applies = .style_chr(s$applies), from.layer = isTRUE(s$from.layer),
+			list = .style_chr(s$list), lines = paste(s$lines, collapse = "|"),
+			small.caps = if (is.null(s$small.caps)) NA else isTRUE(s$small.caps),
 			font = .style_chr(a$font, NA_character_),
 			size = .style_num(a$size, NA_real_),
 			color = .style_chr(a$color, NA_character_),
@@ -327,7 +329,8 @@ helper_style_video <- function(style, tierNames) {
 		                tolerance.gesture = 0.5, fill = "-", block.height = 2,
 		                min.description = 10, max.span.blocks = 3,
 		                fig.replace = TRUE, layer.rows = "person",
-		                span.reference = TRUE, figure.caption = ""),
+		                span.reference = TRUE, figure.caption = "",
+		                fig.zero = "name"),
 		styles = list()
 	)
 }
@@ -446,7 +449,8 @@ helper_style_video <- function(style, tierNames) {
 		fig.replace = .style_lgl(v[["fig.replace"]], d$advanced$fig.replace),
 		layer.rows = .style_chr(v[["layer.rows"]], d$advanced$layer.rows),
 		span.reference = .style_lgl(v[["span.reference"]], d$advanced$span.reference),
-		figure.caption = .style_chr(v[["figure.caption"]], d$advanced$figure.caption))
+		figure.caption = .style_chr(v[["figure.caption"]], d$advanced$figure.caption),
+		fig.zero = .style_chr(v[["fig.zero"]], d$advanced$fig.zero))
 	profile$styles <- lapply(profile[["styles"]], .style_normalize_style)
 	profile$styles.order <- NULL
 	profile$styles.remove <- NULL
@@ -478,8 +482,11 @@ helper_style_video <- function(style, tierNames) {
 	else if (!nzchar(role) && !identical(out$type, "character")) out$video <- .style_normalize_video(s[["video"]], full = FALSE)
 	if (identical(out$type, "character")) {
 		out$applies <- .style_chr(s[["applies"]], "symbols")
-		out$pattern <- .style_chr(s[["pattern"]])
+		out$list <- .style_chr(s[["list"]])
+		out$pattern <- if (identical(out$applies, "list")) .style_character_list_pattern(out$list) else .style_chr(s[["pattern"]])
 		out$from.layer <- .style_lgl(s[["from.layer"]], FALSE)
+		out$lines <- .style_chr_vector(s[["lines"]])
+		out$small.caps <- if (is.null(s[["small.caps"]]) || length(s[["small.caps"]]) != 1 || is.na(s[["small.caps"]])) NULL else isTRUE(as.logical(s[["small.caps"]]))
 		return(out)
 	}
 	a <- s[["acronym"]]
@@ -544,6 +551,24 @@ helper_style_video <- function(style, tierNames) {
 	if (length(out) == 0) NULL else out
 }
 
+# The pattern of a character style that names a list (applies "list"): the
+# one of option act.character.lists, set by the package that defines the list
+# (the words are known only there, e.g. the abbreviations of a gloss matrix).
+# An unknown list marks nothing: a profile stays readable without it.
+.style_character_list_pattern <- function(list_name) {
+	if (!nzchar(list_name)) return("")
+	lists <- getOption("act.character.lists", character(0))
+	pattern <- if (list_name %in% names(lists)) unname(lists[[list_name]]) else NA_character_
+	if (length(pattern) != 1 || is.na(pattern)) "" else as.character(pattern)
+}
+
+.style_chr_vector <- function(x) {
+	x <- unlist(x, use.names = FALSE)
+	if (is.null(x) || length(x) == 0) return(character(0))
+	x <- as.character(x)
+	x[!is.na(x) & nzchar(x)]
+}
+
 .style_tier_pattern <- function(style_name, tiers, own) {
 	if (!nzchar(tiers)) return(own)
 	types <- getOption("act.tier.types", character(0))
@@ -586,6 +611,9 @@ helper_style_video <- function(style, tierNames) {
 	if (nchar(v$fill) != 1) p <- c(p, "the fill character must be exactly one character.")
 	if (!v$layer.rows %in% c("person", "start")) {
 		p <- c(p, paste0("layer rows is '", v$layer.rows, "'; allowed: person, start."))
+	}
+	if (!v$fig.zero %in% c("name", "two", "none")) {
+		p <- c(p, paste0("fig zero is '", v$fig.zero, "'; allowed: name, two, none."))
 	}
 	aw <- profile$acronym$width
 	if (aw < 0 || aw > 25) {
@@ -649,11 +677,17 @@ helper_style_video <- function(style, tierNames) {
 		}
 		p <- c(p, .style_problems_video(s$video, label, full = identical(s$role, "default")))
 		if (identical(s$type, "character")) {
-			if (!s$applies %in% c("symbols", "pattern")) {
-				p <- c(p, paste0(label, "applies is '", s$applies, "'; allowed: symbols, pattern."))
+			if (!s$applies %in% c("symbols", "pattern", "list")) {
+				p <- c(p, paste0(label, "applies is '", s$applies, "'; allowed: symbols, pattern, list."))
 			}
 			if (identical(s$applies, "pattern") && (!nzchar(s$pattern) || !.style_regex_ok(s$pattern, icu = TRUE))) {
 				p <- c(p, paste0(label, "the pattern is empty or not a valid regular expression."))
+			}
+			if (identical(s$applies, "list") && !nzchar(s$list)) {
+				p <- c(p, paste0(label, "applies is 'list' but no list is named."))
+			}
+			if (identical(s$applies, "list") && nzchar(s$pattern) && !.style_regex_ok(s$pattern, icu = TRUE)) {
+				p <- c(p, paste0(label, "the pattern of the list '", s$list, "' is not a valid regular expression."))
 			}
 			next
 		}
