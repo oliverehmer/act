@@ -656,7 +656,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		has_anchor_target <- nrow(anchor_info$anchors) > 0 &&
 			any(!is.na(anchor_info$anchors$target_col))
 		if (!has_anchor_target && isTRUE(ann$is_main[i])) {
-			ann$text[i] <<- apply_speaker_continuation(ann, i, rendered_lines)
+			ann$text[i] <<- apply_speaker_continuation(ann, i, rendered_lines, if (isTRUE(ann$wrap[i])) text_body_width else Inf)
 		}
 		width_i <- if (isTRUE(ann$wrap[i])) text_body_width else Inf
 		# A gesture counts as "started earlier" either by its time stamp or
@@ -5086,7 +5086,7 @@ apply_mondada_line_numbers <- function(plan, result, offset = 0L,
 # its content right after the previous annotation's rendered text - the
 # turn reads as one continuous stretch. (User rule 2026-08-10.)
 
-apply_speaker_continuation <- function(ann, i, rendered_lines) {
+apply_speaker_continuation <- function(ann, i, rendered_lines, width = Inf) {
 	text <- ann$text[i]
 	if (!stringr::str_detect(stringr::str_trim(text), "^\\[")) return(text)
 	candidates <- which(ann$is_main & seq_len(nrow(ann)) < i &
@@ -5111,6 +5111,13 @@ apply_speaker_continuation <- function(ann, i, rendered_lines) {
 	prefix_len <- nchar(ann$prefix_cont[i])
 	lead <- last_col + 1L - (prefix_len + 1L)
 	if (lead <= 0) return(text)
+	# no room behind the row before for the bracket and what it holds: the row begins at the line start
+	# instead of running beyond the right edge (user 23.12.2026, cespla009_003 gat: 86 columns)
+	if (is.finite(width)) {
+		text_g <- helper_text_graphemes_split(stringr::str_trim(text))
+		close_at <- match("]", text_g)
+		if (!is.na(close_at) && last_col + close_at > width) return(text)
+	}
 	paste0(strrep(" ", lead), text)
 }
 
