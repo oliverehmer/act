@@ -38,7 +38,8 @@
     "max.span.blocks": 3,
     "fig.replace": true,
     "layer.rows": "person",
-    "fig.zero": "name"
+    "fig.zero": "name",
+    "hide.symbols.hidden.tiers": false
   },
   "styles": [
     {"name": "Normal", "role": "normal", "word": "Normal"},
