@@ -180,7 +180,11 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	} else {
 		# every annotation begins a line of its own: a break typed at its edge is
 		# done already, and it would hide a mark there from its partner
-		ann$content[ann$is_main %in% TRUE] <- .edge_breaks_dropped(ann$content[ann$is_main %in% TRUE], mm_anchor_chars)
+		# a layer that begins inside a verbal annotation keeps its break: the description starts its line there
+		main_rows <- ann$is_main %in% TRUE
+		with_verbal <- vapply(ann$startsec, function(s) any(abs(ann$startsec[main_rows] - s) < 0.001), logical(1))
+		done <- main_rows | with_verbal
+		ann$content[done] <- .edge_breaks_dropped(ann$content[done], mm_anchor_chars)
 		# GAT exception (user decision 2026-08-17): consecutive verbal
 		# annotations made of nothing but pauses and symbols share a line.
 		ann <- concatenate_mondada_rows(ann, mm_anchor_chars,
