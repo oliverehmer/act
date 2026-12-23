@@ -329,7 +329,8 @@ helper_style_video <- function(style, tierNames) {
 		                tolerance.gesture = 0.5, fill = "-", block.height = 2,
 		                min.description = 10, max.span.blocks = 3,
 		                fig.replace = TRUE, layer.rows = "person",
-		                span.reference = TRUE, figure.caption = ""),
+		                span.reference = TRUE, figure.caption = "",
+		                fig.zero = "name"),
 		styles = list()
 	)
 }
@@ -448,7 +449,8 @@ helper_style_video <- function(style, tierNames) {
 		fig.replace = .style_lgl(v[["fig.replace"]], d$advanced$fig.replace),
 		layer.rows = .style_chr(v[["layer.rows"]], d$advanced$layer.rows),
 		span.reference = .style_lgl(v[["span.reference"]], d$advanced$span.reference),
-		figure.caption = .style_chr(v[["figure.caption"]], d$advanced$figure.caption))
+		figure.caption = .style_chr(v[["figure.caption"]], d$advanced$figure.caption),
+		fig.zero = .style_chr(v[["fig.zero"]], d$advanced$fig.zero))
 	profile$styles <- lapply(profile[["styles"]], .style_normalize_style)
 	profile$styles.order <- NULL
 	profile$styles.remove <- NULL
@@ -609,6 +611,9 @@ helper_style_video <- function(style, tierNames) {
 	if (nchar(v$fill) != 1) p <- c(p, "the fill character must be exactly one character.")
 	if (!v$layer.rows %in% c("person", "start")) {
 		p <- c(p, paste0("layer rows is '", v$layer.rows, "'; allowed: person, start."))
+	}
+	if (!v$fig.zero %in% c("name", "two", "none")) {
+		p <- c(p, paste0("fig zero is '", v$fig.zero, "'; allowed: name, two, none."))
 	}
 	aw <- profile$acronym$width
 	if (aw < 0 || aw > 25) {
