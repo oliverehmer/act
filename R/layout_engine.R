@@ -3979,8 +3979,27 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 	body <- stringr::str_trim(paste(rest_g[seq_along(rest_g) > pad], collapse = ""))
 	if (!nzchar(body)) return(NULL)
 	if (is.finite(text_width) &&
-	    after[1] - 1L + length(helper_text_graphemes_split(body)) > pad + text_width) {
-		return(NULL)
+	    after[1] - 1L + length(helper_text_graphemes_split(body)) > text_width) {
+		# too long for one line under the first letter: it runs on there in further lines, never beyond
+		# the right edge (206_003 gat, 71 columns; user 23.12.2026)
+		room <- text_width - (after[1] - 1L)
+		words <- stringr::str_split(body, " +")[[1]]
+		sizes <- vapply(words, function(w) length(helper_text_graphemes_split(w)), integer(1))
+		if (room < 10L || any(sizes > room)) return(NULL)
+		folded <- character(0)
+		current <- ""
+		for (k in seq_along(words)) {
+			if (!nzchar(current)) {
+				current <- words[k]
+			} else if (length(helper_text_graphemes_split(current)) + 1L + sizes[k] <= room) {
+				current <- paste(current, words[k])
+			} else {
+				folded <- c(folded, current)
+				current <- words[k]
+			}
+		}
+		folded <- c(folded, current)
+		return(paste0(paste(rest_g[seq_len(pad)], collapse = ""), strrep(" ", after[1] - 1L - pad), folded))
 	}
 	paste0(paste(rest_g[seq_len(pad)], collapse = ""),
 	       strrep(" ", after[1] - 1L - pad), body)
@@ -4172,7 +4191,9 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 		# instead - the reader finds the rest where it ends (user comment
 		# K4, 2026-08-17).
 		hang <- if (!is.null(result$hang_lines)) result$hang_lines[[r]] else integer(0)
-		for (li in seq_along(source)) {
+		li <- 0L
+		while (li < length(source)) {
+			li <- li + 1L
 			if (!is.na(source[li])) next
 			# the rest of a description in front of a mark at the start of a
 			# line stays in the block above (decision A, 09.12.2026)
@@ -4194,7 +4215,21 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 					result$rendered_lines[[source[li - 1L]]][main_line[li - 1L]],
 					nchar(result$prefix_cont[r]), text_width)
 				if (!is.null(hung)) {
-					result$rendered_lines[[r]][li] <- hung
+					result$rendered_lines[[r]][li] <- hung[1]
+					more <- length(hung) - 1L
+					if (more > 0L) {
+						# further lines of the folded rest: every later line of the row moves down
+						result$rendered_lines[[r]] <- append(result$rendered_lines[[r]], hung[-1], after = li)
+						lines_r <- append(lines_r, hung[-1], after = li)
+						source <- append(source, rep(source[li - 1L], more), after = li)
+						main_line <- append(main_line, rep(main_line[li - 1L], more), after = li)
+						anchor_col <- append(anchor_col, rep(NA_integer_, more), after = li)
+						hang <- ifelse(hang > li, hang + more, hang)
+						if (!is.null(result$hang_lines)) result$hang_lines[[r]] <- hang
+						if (!is.null(result$lead_lines)) {
+							result$lead_lines[[r]] <- ifelse(result$lead_lines[[r]] > li, result$lead_lines[[r]] + more, result$lead_lines[[r]])
+						}
+					}
 					source[li] <- source[li - 1L]
 					main_line[li] <- main_line[li - 1L]
 					next
