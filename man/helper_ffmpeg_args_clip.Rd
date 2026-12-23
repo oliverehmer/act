@@ -30,7 +30,9 @@ helper_ffmpeg_args_clip(
   videoCodecCopy = FALSE,
   withAudio = TRUE,
   videoHardware = getOption("act.ffmpeg.video.hardware", TRUE),
-  videoCodecCopyFail = getOption("act.ffmpeg.video.codec.copy.fail", "abort")
+  videoCodecCopyFail = getOption("act.ffmpeg.video.codec.copy.fail", "abort"),
+  audioStartsec = NULL,
+  humInput = NULL
 )
 }
 \arguments{
@@ -117,6 +119,15 @@ shown once and libx264 is used. Windows cut lists always get libx264
 \code{"abort"} stops with an error, \code{"encode"} encodes the clip as
 with \code{videoCodecCopy = FALSE} and shows a warning. Default is the
 option \code{act.ffmpeg.video.codec.copy.fail}.}
+
+\item{audioStartsec}{Numeric or \code{NULL}; where the sound starts in
+\code{audioInput}, in seconds. \code{NULL} takes \code{startsec}. A file
+holding only the sound of the clip is read from 0. Not with
+\code{videoCodecCopy}.}
+
+\item{humInput}{Character or \code{NULL}; a sound file that a filter graph
+reads as \code{[hum:a]}, starting with the clip (see the mode \code{"hum"} of
+\link{helper_audio_filter_parts}).}
 }
 \value{
 Character vector of FFmpeg arguments.

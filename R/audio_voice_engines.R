@@ -38,9 +38,10 @@
 
 .audio_voice_effect <- function(step) {
 	strength <- step$strength %||% 0.8
+	freq <- step$freq %||% 5
 	effect <- switch(step$kind,
-		vibrato = list(on = TRUE, freq = 5, depth = strength),
-		tremolo = list(on = TRUE, freq = 5, depth = strength),
+		vibrato = list(on = TRUE, freq = freq, depth = strength),
+		tremolo = list(on = TRUE, freq = freq, depth = strength),
 		list(on = TRUE, intensity = strength))
 	paste(.audio_distort_parts(stats::setNames(list(effect), step$kind)), collapse = ",")
 }
@@ -49,6 +50,8 @@
 # tempo follows from the whole-numbered rate in between
 .audio_voice_fixed_pitch <- function(factor, rate) {
 	between <- round(rate * factor)
+	# atempo at 1 still moves its windows, so the sound would not stay as it was
+	if (between == rate) return(sprintf("aresample=%d", rate))
 	sprintf("aresample=%d,asetrate=%d,aresample=%d,atempo=%.10f", rate, between, rate, rate / between)
 }
 

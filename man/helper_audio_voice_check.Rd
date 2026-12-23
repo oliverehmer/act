@@ -32,7 +32,8 @@ A second voice method can only be \code{wpitch}, directly after a Praat
 method other than \code{wpitch}, or after \code{mcadams}. Then come the
 effects, each at most once: \code{telephone}, and \code{vibrato},
 \code{tremolo}, \code{robot}, \code{flanger} (each with an optional
-\code{strength} from 0 to 1, default 0.8).
+\code{strength} from 0 to 1, default 0.8; \code{vibrato} and
+\code{tremolo} also with an optional \code{freq} in Hz, default 5).
 }
 \examples{
 act::helper_audio_voice_check(list(steps = list(list(kind = "shift", timbre = 1.15))))
