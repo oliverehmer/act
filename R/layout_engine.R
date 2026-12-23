@@ -788,7 +788,11 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 					                                     all_anchor_chars))
 			}
 		}
-		if (!is.finite(text_body_width)) break
+		if (!is.finite(text_body_width)) {
+			# no edge, no net: the layer rows are set once (left out, a print without width limit lost them)
+			for (i in layer_order) render_row(i)
+			break
+		}
 		wide <- function(i) any(nchar(rendered_lines[[i]]) > text_body_width)
 		change <- NULL
 		if (!is.null(room_pending)) {
