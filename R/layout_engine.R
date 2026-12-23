@@ -798,7 +798,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		if (!is.null(room_pending)) {
 			if (wide(room_pending$i)) {
 				change <- list(row = room_pending$row, text = room_pending$text)
-				room_closed <- c(room_closed, room_pending$i)
+				# the row may ask again with its next bracket; a place tried is not tried twice
 			}
 			room_pending <- NULL
 		}
@@ -6630,12 +6630,38 @@ close_bracket_position <- function(text, open_occurrence, lines) {
 	NULL
 }
 
-.partner_room_break <- function(ann, i, specs, rendered_lines, text_given, width, tried, forced = FALSE, depth = 0L, marks = character(0)) {
+.partner_room_break <- function(ann, i, specs, rendered_lines, text_given, width, tried, forced = FALSE, depth = 0L, marks = character(0), bracket = NA_integer_) {
 	anchors <- specs[[i]]
 	if (!is.finite(width) || is.null(anchors) || nrow(anchors) == 0L) return(NULL)
 	text <- stringr::str_trim(ann$text[i])
+	# The row asks with its first bracket, then with the bracket that heads its line beyond the edge: in a merged
+	# turn that one is not the first of its row (208_006 line 31, nccsp05_005 line 12). A row asked to give way
+	# is taken by its first bracket.
+	if (forced) bracket <- 1L
+	if (is.na(bracket)) {
+		lines_own <- rendered_lines[[i]]
+		wide_line <- which(nchar(lines_own) > width)[1]
+		if (is.na(wide_line)) return(NULL)
+		heading <- if (startsWith(stringr::str_trim(substring(lines_own[wide_line], nchar(ann$prefix_cont[i]) + 1L)), "[")) {
+			sum(stringr::str_count(lines_own[seq_len(wide_line - 1L)], stringr::fixed("["))) + 1L
+		} else {
+			integer(0)
+		}
+		for (candidate in unique(c(1L, heading))) {
+			back <- .partner_room_break(ann, i, specs, rendered_lines, text_given, width, tried, marks = marks, bracket = candidate)
+			if (!is.null(back)) return(back)
+		}
+		return(NULL)
+	}
+	if (!forced) {
+		own <- helper_text_graphemes_split(text)
+		from <- which(own == "[")[bracket]
+		if (is.na(from) || (bracket == 1L && from > 1L && !startsWith(stringr::str_trim(paste(own, collapse = "")), "[") &&
+		    !any(nchar(rendered_lines[[i]]) > width))) return(NULL)
+		text <- paste(own[from:length(own)], collapse = "")
+	}
 	if (!startsWith(text, "[")) return(NULL)
-	hit <- which(anchors$char == "[" & anchors$occurrence == 1L & !is.na(anchors$target_col) & !is.na(anchors$source_row))
+	hit <- which(anchors$char == "[" & anchors$occurrence == bracket & !is.na(anchors$target_col) & !is.na(anchors$source_row))
 	if (length(hit) != 1L) return(NULL)
 	prefix_len <- nchar(ann$prefix_cont[i])
 	tokens <- tokenize_content(text, whole = width - prefix_len)
@@ -6656,7 +6682,8 @@ close_bracket_position <- function(text, open_occurrence, lines) {
 	if (!any(graphemes[seq_len(start - 1L)] != " ")) { if (depth < 4L) return(.partner_room_break(ann, above, specs, rendered_lines, text_given, width, tried, forced = TRUE, depth = depth + 1L, marks = marks)); return(NULL) }
 	# never inside an overlap bracket or a parenthesis of the row above: their halves stay on one line
 	before <- graphemes[seq_len(start - 1L)]
-	if (sum(before == "[") != sum(before == "]") || sum(before == "(") != sum(before == ")")) { if (depth < 4L) return(.partner_room_break(ann, above, specs, rendered_lines, text_given, width, tried, forced = TRUE, depth = depth + 1L, marks = marks)); return(NULL) }
+	# open means more opening than closing signs: a closing one too many further up in a long turn (a typo, a smiley) is no open one
+	if (sum(before == "[") > sum(before == "]") || sum(before == "(") > sum(before == ")")) { if (depth < 4L) return(.partner_room_break(ann, above, specs, rendered_lines, text_given, width, tried, forced = TRUE, depth = depth + 1L, marks = marks)); return(NULL) }
 	# a multimodal mark behind the break would leave its description without the room it was set for
 	# (206_003 line 135: a rest and a line of dashes below "QUE:[do- $]"): such a row stays as it is
 	if (any(graphemes[start:length(graphemes)] %in% marks)) return(NULL)
