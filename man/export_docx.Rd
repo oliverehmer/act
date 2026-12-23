@@ -26,7 +26,8 @@ export_docx(
   alignModes = NULL,
   style = NULL,
   headerTable = NULL,
-  symbolOrder = NULL
+  symbolOrder = NULL,
+  layoutRendered = NULL
 )
 }
 \arguments{
@@ -73,6 +74,8 @@ export_docx(
 \item{headerTable}{Data frame or \code{NULL}; a small table put right after the preface (e.g. a status table to tick). The column names are the head row, every row of the data frame a table row, all cells as text. The cells take the Word style of the preface, the columns fit their text. \code{NULL} adds no table.}
 
 \item{symbolOrder}{Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them (closing ones first, then the others in this order, characters of point tiers last). The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.}
+
+\item{layoutRendered}{List or \code{NULL}; the result of \code{\link{helper_layout_render}} for the same transcript, filters, tiers, arrow, profile and symbol order. \code{NULL} computes the alignment; a result that is given is used as it is, so a second export of the same input does not align again. The caller has to make sure that it comes from the same input.}
 }
 \value{
 Officer doc; transcript as object from library officer.
