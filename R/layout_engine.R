@@ -10382,7 +10382,7 @@ detect_bracket_filler_new <- function(bracket_content, default_filler,
 
 prepare_annotations_new <- function(t, l, layout_mode = "gat",
                                     fig_replace = TRUE,
-                                    fig_zero = "two",
+                                    fig_zero = "name",
                                     fig_tier_regex = getOption("act.tier.stills.name.regex", "^stills(#|$)"),
                                     main_tier_names = NULL,
                                     align_chars = NULL,

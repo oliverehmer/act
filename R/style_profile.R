@@ -330,7 +330,7 @@ helper_style_video <- function(style, tierNames) {
 		                min.description = 10, max.span.blocks = 3,
 		                fig.replace = TRUE, layer.rows = "person",
 		                span.reference = TRUE, figure.caption = "",
-		                fig.zero = "two"),
+		                fig.zero = "name"),
 		styles = list()
 	)
 }
