@@ -858,7 +858,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	                                   text_body_width)
 	ann <- indented$ann
 	if (!is.null(report_so_far)) report_list <- list(indented$report)
-	ann <- .pad_lone_symbol_lines(ann, all_anchor_chars, lone_symbol_fill)
+	ann <- .pad_lone_symbol_lines(ann, all_anchor_chars, lone_symbol_fill, text_body_width)
 	ann <- .last_word_down_after_shift(ann, text_body_width)
 	# Both steps above can shift a verbal line to the right; the rows with
 	# anchors move with it, the joined plain rows (translation, gloss) have
@@ -2704,7 +2704,7 @@ apply_indent_alignment <- function(ann, report, anchor_chars,
 # reads badly ("◊" alone). The mark gets a short fill in front of it and
 # the verbal line - plus everything else pointing at it - is indented by
 # the same amount, so the alignment holds (user rule 2026-08-14).
-.pad_lone_symbol_lines <- function(ann, anchor_chars, fill_width) {
+.pad_lone_symbol_lines <- function(ann, anchor_chars, fill_width, text_body_width = Inf) {
 	if (fill_width <= 0L) return(ann)
 	prefix_len <- nchar(ann$prefix_cont)
 	# A line that CONTINUES a description starts with its fill character -
@@ -2749,6 +2749,8 @@ apply_indent_alignment <- function(ann, report, anchor_chars,
 
 			main_lines <- ann$rendered_lines[[main_row]]
 			if (main_line > length(main_lines)) next
+			# the format has priority over the fill of one mark: no shift beyond the edge
+			if (length(helper_text_graphemes_split(main_lines[main_line])) + fill_width > text_body_width) next
 			main_lines[main_line] <- shift(main_lines[main_line],
 			                               prefix_len[main_row], fill_width)
 			ann$rendered_lines[[main_row]] <- main_lines
