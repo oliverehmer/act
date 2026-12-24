@@ -23,6 +23,9 @@ KEEP_TOGETHER_CHAR <- "\ue000"
 # separator of the style where another part follows in the row, nothing at
 # the end of a row.
 PART_BORDER_CHAR <- "\ue001"
+# Keeps the first column of a line free whose line above ends with a latch
+# sign: the second "=" comes there once the row is rendered.
+LATCH_RESERVE_CHAR <- "\ue002"
 # A description up to this many columns too long for the room between its two
 # marks gets blanks instead of a second row (user 14.12.2026: three; with ten
 # the talk of 402_009 line 03 was torn apart to spare one layer row).
@@ -707,23 +710,29 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			if (!isTRUE(ann$is_main[i])) {
 				anchors_i$line_start <- .anchors_line_start(anchors_i, rendered_cache, ann)
 			}
-			result <- render_annotation_tokens(
-				text          = ann$text[i],
-				anchors       = anchors_i,
-				width         = width_i,
-				prefix_first  = ann$prefix_first[i],
-				prefix_cont   = prefix_cont_i,
-				arrow_mode    = arrow_mode,
-				pair_mode     = identical(ann$align_mode[i], "bracket"),
-				lead_allowed  = lead_allowed,
-				lead_force    = lead_force && lead_allowed,
-				min_description = min_description,
-				rect_directives = .remap_rect_directives(
-					if (is.null(ann$rect_directives)) NULL else ann$rect_directives[[i]],
-					merge_map, i)
-			)
+			for (latch_try in c(TRUE, FALSE)) {
+				result <- render_annotation_tokens(
+					text          = ann$text[i],
+					anchors       = anchors_i,
+					width         = width_i,
+					prefix_first  = ann$prefix_first[i],
+					prefix_cont   = prefix_cont_i,
+					arrow_mode    = arrow_mode,
+					pair_mode     = identical(ann$align_mode[i], "bracket"),
+					lead_allowed  = lead_allowed,
+					lead_force    = lead_force && lead_allowed,
+					min_description = min_description,
+					latch_reserve = latch_try && isTRUE(ann$is_main[i]),
+					rect_directives = .remap_rect_directives(
+						if (is.null(ann$rect_directives)) NULL else ann$rect_directives[[i]],
+						merge_map, i)
+				)
+				if (!latch_try || !isTRUE(ann$is_main[i]) ||
+				    !.latch_reserve_harms(result$lines, nchar(prefix_cont_i), all_anchor_chars)) break
+			}
 		}
 		if (isTRUE(ann$is_main[i])) {
+			result$lines <- .latch_reserve_resolve(result$lines, nchar(ann$prefix_cont[i]))
 			result$lines <- .collapse_latch_in_lines(result$lines,
 			                                         all_anchor_chars)
 			result$lines <- .keep_marks_on_words(
@@ -5552,6 +5561,32 @@ tokenize_content <- function(text, whole = Inf, first_room = whole) {
 	lines
 }
 
+# The reserved column becomes the second latch sign; it goes where the line
+# begins with a latch sign of its own (directly or behind one mark).
+.latch_reserve_resolve <- function(lines, prefix_width) {
+	for (k in which(stringr::str_detect(lines, stringr::fixed(LATCH_RESERVE_CHAR)))) {
+		body <- substr(lines[k], prefix_width + 2L, nchar(lines[k]))
+		lines[k] <- paste0(substr(lines[k], 1L, prefix_width),
+		                   if (stringr::str_detect(body, "^.?=")) "" else "=", body)
+	}
+	stringr::str_remove_all(lines, stringr::fixed(LATCH_RESERVE_CHAR))
+}
+
+# The reserved column must not cost more than a word: a row is set without it
+# when it leaves a line of nothing but marks (402_009 line 10, a closing mark
+# alone) or splits a pause or a comment over two lines (208_005 line 138).
+.latch_reserve_harms <- function(lines, prefix_width, marks) {
+	if (!any(stringr::str_detect(lines, stringr::fixed(LATCH_RESERVE_CHAR)))) return(FALSE)
+	bodies <- stringr::str_remove_all(substring(lines, prefix_width + 1L),
+	                                 stringr::fixed(LATCH_RESERVE_CHAR))
+	lone <- nzchar(stringr::str_trim(bodies)) & vapply(bodies, function(body) {
+		all(helper_text_graphemes_split(body) %in% c(marks, " ", "]"))
+	}, logical(1), USE.NAMES = FALSE)
+	torn <- stringr::str_count(bodies, stringr::fixed("(")) >
+		stringr::str_count(bodies, stringr::fixed(")"))
+	any(lone) || any(torn)
+}
+
 .collapse_latch_in_lines <- function(lines, anchor_chars) {
 	for (k in seq_along(lines)) {
 		graphemes <- helper_text_graphemes_split(lines[k])
@@ -5585,7 +5620,8 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
                                      lead_force = FALSE,
                                      min_description = 10L,
                                      continuation_arrow = 2L,
-                                     rect_directives = NULL) {
+                                     rect_directives = NULL,
+                                     latch_reserve = FALSE) {
 	rect_option <- as.integer(getOption("act.layout.rectangle.max.lines", 1L))
 	# the first bracket of a row set below its counterpart begins at that column
 	bracket_at <- if (!is.null(anchors) && nrow(anchors) > 0 && all(c("char", "target_col") %in% names(anchors))) {
@@ -5645,7 +5681,9 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
 
 	line_has_content <- function() {
 		base_len <- if (length(state$lines) == 0) length(prefix_first_g) else prefix_len
-		length(state$line_g) > base_len
+		length(state$line_g) > base_len &&
+			!(length(state$line_g) == base_len + 1L &&
+			  state$line_g[base_len + 1L] == LATCH_RESERVE_CHAR)
 	}
 
 	finalize_line <- function(continued, restart_prefix = FALSE) {
@@ -5676,6 +5714,8 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
 				}
 			}
 		}
+		latched <- latch_reserve && continued && is.finite(width) &&
+			length(state$line_g) > 0L && state$line_g[length(state$line_g)] == "="
 		state$lines <- c(state$lines, paste(state$line_g, collapse = ""))
 		state$anchor_on_line <- FALSE
 		# A layer row that is distributed over several main lines repeats
@@ -5689,6 +5729,9 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
 		} else {
 			prefix_cont_g
 		}
+		# the wrap counts the column of the second latch sign: added afterwards it
+		# found no room in a full line and was left out (13 places in 114 prints)
+		if (latched) state$line_g <- c(state$line_g, LATCH_RESERVE_CHAR)
 		state$pending_g <- character(0)
 	}
 
