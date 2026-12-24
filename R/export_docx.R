@@ -136,6 +136,11 @@ export_docx <- function (   t,
 		shown <- result$show[plan$row] %in% TRUE
 		data.frame(text = plan$line[shown], style = row_style[plan$row[shown]], stringsAsFactors = FALSE)
 	}
+	symbol_marks <- if (isTRUE(profile$advanced$mark.symbols.without.partner)) {
+		.docx_symbol_marks(plan, result, rendered$anchors, symbol_chars)
+	} else {
+		NULL
+	}
 
 	results <- list()
 	for (template_idx in seq_along(templates)) {
@@ -145,11 +150,14 @@ export_docx <- function (   t,
 	character_rules <- from_profile$rules
 	layer_symbols <- .docx_layer_symbol_styles(doc, profile, result, plan, rendered$anchors, character_rules)
 	doc <- layer_symbols$doc
+	mark_styles <- .docx_mark_styles(doc, profile, if (is.null(symbol_marks)) character(0) else symbol_marks$kind)
+	doc <- mark_styles$doc
 	if (length(from_profile$created) > 0 && identical(profile$word$look, "file")) {
 		cli::cli_alert_info("Styles missing in the Word file, created from the profile: {.val {from_profile$created}}")
 	}
 	paragraphs <- .docx_paragraphs_new(doc)
 	paragraphs$direct <- layer_symbols$direct
+	paragraphs$colors <- layer_symbols$colors
 	.docx_add_header(paragraphs, l, t, headerPreface, headerTitle,
 	                 headerSubtitle, headerDescription,
 	                 headerInsertSource, headerTable)
@@ -182,7 +190,8 @@ export_docx <- function (   t,
 			if (isTRUE(result$show[row_p])) {
 				.docx_add_line_rules(paragraphs, plan$line[p], result$style[row_p],
 				                     .docx_rules_of_row(character_rules, layer_symbols$styles, as.character(result$tierName[row_p]), line_style = row_style[row_p]),
-				                     owners = .docx_symbol_owners(layer_symbols$styles, rendered$anchors, row_p, line_in_row[p], plan$line[p]))
+				                     owners = .docx_symbol_owners(layer_symbols$styles, rendered$anchors, row_p, line_in_row[p], plan$line[p]),
+				                     marks = .docx_marks_of_line(symbol_marks, p, mark_styles$ids))
 				if (isTRUE(result$is_main[row_p])) previous_main_row <- row_p
 				emitted_any <- TRUE
 			}

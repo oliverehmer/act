@@ -39,7 +39,8 @@
     "fig.replace": true,
     "layer.rows": "person",
     "fig.zero": "name",
-    "hide.symbols.hidden.tiers": false
+    "hide.symbols.hidden.tiers": false,
+    "mark.symbols.without.partner": true
   },
   "styles": [
     {"name": "Normal", "role": "normal", "word": "Normal"},

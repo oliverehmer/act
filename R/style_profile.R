@@ -330,7 +330,8 @@ helper_style_video <- function(style, tierNames) {
 		                min.description = 10, max.span.blocks = 3,
 		                fig.replace = TRUE, layer.rows = "person",
 		                span.reference = TRUE, figure.caption = "",
-		                fig.zero = "name", hide.symbols.hidden.tiers = FALSE),
+		                fig.zero = "name", hide.symbols.hidden.tiers = FALSE,
+		                mark.symbols.without.partner = TRUE),
 		styles = list()
 	)
 }
@@ -452,7 +453,8 @@ helper_style_video <- function(style, tierNames) {
 		figure.caption = .style_chr(v[["figure.caption"]], d$advanced$figure.caption),
 		fig.zero = .style_chr(v[["fig.zero"]], d$advanced$fig.zero),
 		# read by the caller that hands over the transcript (it leaves the symbols out); the engine prints what it gets
-		hide.symbols.hidden.tiers = .style_lgl(v[["hide.symbols.hidden.tiers"]], d$advanced$hide.symbols.hidden.tiers))
+		hide.symbols.hidden.tiers = .style_lgl(v[["hide.symbols.hidden.tiers"]], d$advanced$hide.symbols.hidden.tiers),
+		mark.symbols.without.partner = .style_lgl(v[["mark.symbols.without.partner"]], d$advanced$mark.symbols.without.partner))
 	profile$styles <- lapply(profile[["styles"]], .style_normalize_style)
 	profile$styles.order <- NULL
 	profile$styles.remove <- NULL

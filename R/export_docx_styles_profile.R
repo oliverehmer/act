@@ -329,8 +329,11 @@
 # One paragraph per line; where a character rule matches, the text is
 # written as a run with that character style. The text is the same
 # character for character, so the alignment holds. A later rule wins.
-.docx_add_line_rules <- function(paragraphs, line, style, rules, owners = NULL) {
-	if ((length(rules) == 0 && is.null(owners)) || is.na(line) || !nzchar(line)) {
+# marks: positions of symbols without partner (.docx_symbol_marks) with the id
+# of their character style; NULL = none.
+.docx_add_line_rules <- function(paragraphs, line, style, rules, owners = NULL, marks = NULL) {
+	if (!is.null(marks) && nrow(marks) == 0) marks <- NULL
+	if ((length(rules) == 0 && is.null(owners) && is.null(marks)) || is.na(line) || !nzchar(line)) {
 		return(.docx_par_add(paragraphs, line, style))
 	}
 	chars <- helper_text_graphemes_split(line)
@@ -351,17 +354,24 @@
 		ok <- owners$pos >= 1 & owners$pos <= length(chars)
 		layer[owners$pos[ok]] <- owners$tier[ok]
 	}
-	if (all(is.na(owner)) && all(is.na(layer))) {
+	marked <- rep(NA_character_, length(chars))
+	if (!is.null(marks)) {
+		ok <- marks$pos >= 1 & marks$pos <= length(chars)
+		marked[marks$pos[ok]] <- marks$style_id[ok]
+	}
+	if (all(is.na(owner)) && all(is.na(layer)) && all(is.na(marked))) {
 		return(.docx_par_add(paragraphs, line, style))
 	}
-	key <- paste(ifelse(is.na(owner), "", owner), ifelse(is.na(layer), "", layer))
+	key <- paste(ifelse(is.na(owner), "", owner), ifelse(is.na(layer), "", layer), ifelse(is.na(marked), "", marked))
 	group <- cumsum(c(TRUE, key[-1] != key[-length(key)]))
 	style_of_layer <- attr(owners, "styles")
 	runs <- lapply(split(seq_along(chars), group), function(idx) {
 		piece <- paste(chars[idx], collapse = "")
 		i <- idx[1]
-		if (is.na(owner[i]) && is.na(layer[i])) return(officer::ftext(piece))
-		.docx_run_styled(paragraphs, piece, if (is.na(layer[i])) owner[i] else style_of_layer[[layer[i]]])
+		own_style <- if (!is.na(layer[i])) style_of_layer[[layer[i]]] else owner[i]
+		if (!is.na(marked[i])) return(.docx_run_marked(paragraphs, piece, marked[i], own_style))
+		if (is.na(own_style)) return(officer::ftext(piece))
+		.docx_run_styled(paragraphs, piece, own_style)
 	})
 	.docx_fpar_add(paragraphs, do.call(officer::fpar, unname(runs)), style)
 }
@@ -378,8 +388,9 @@
 	base <- Filter(function(r) isTRUE(r$symbols), rules)
 	stated <- function(bold, italic) Filter(Negate(is.null), list(bold = bold, italic = italic))
 	direct <- list()
+	colors <- list()
 	if (length(base) > 0) direct[[base[[length(base)]]$style_id]] <- stated(base[[length(base)]]$bold, base[[length(base)]]$italic)
-	none <- list(doc = doc, styles = NULL, direct = direct)
+	none <- list(doc = doc, styles = NULL, direct = direct, colors = colors)
 	if (is.null(result) || length(base) == 0) return(none)
 	symbol_style <- Filter(function(s) identical(s$type, "character") && isTRUE(s$active) && identical(s$applies, "symbols") && isTRUE(s$from.layer), profile$styles)
 	if (length(symbol_style) == 0) return(none)
@@ -414,13 +425,14 @@
 			own <- base[[length(base)]]
 			direct[[made[[key]]]] <- stated(if (!is.null(look$bold)) look$bold else own$bold,
 			                                if (!is.null(look$italic)) look$italic else own$italic)
+			if (!is.null(look$color)) colors[[made[[key]]]] <- look$color
 		}
 		style_ids[tier] <- made[[key]]
 	}
 	xml2::write_xml(xml, file = styles_file)
 	read_styles <- utils::getFromNamespace("read_docx_styles", "officer")
 	doc$styles <- read_styles(doc$package_dir)
-	list(doc = doc, styles = style_ids, direct = direct)
+	list(doc = doc, styles = style_ids, direct = direct, colors = colors)
 }
 
 # Bold and italic of a symbol stand on the run itself: in a Word style they are
@@ -434,11 +446,25 @@
 	structure(list(text = text, style_id = style_id, look = look), class = c("act_run_symbol", "run"))
 }
 
+# A symbol without partner carries the style of the marking (a run has one
+# style); the look it would have had otherwise (bold, italic and the colour of
+# its layer line) stands on the run itself.
+.docx_run_marked <- function(paragraphs, text, style_id, own_style = NA_character_) {
+	look <- list()
+	if (!is.na(own_style)) {
+		look <- paragraphs$direct[[own_style]]
+		if (is.null(look)) look <- list()
+		look$color <- paragraphs$colors[[own_style]]
+	}
+	structure(list(text = text, style_id = style_id, look = look), class = c("act_run_symbol", "run"))
+}
+
 #' @exportS3Method officer::to_wml
 to_wml.act_run_symbol <- function(x, add_ns = FALSE, ...) {
 	props <- sprintf("<w:rStyle w:val=\"%s\"/>", x$style_id)
 	if (!is.null(x$look$bold))   props <- c(props, sprintf("<w:b w:val=\"%s\"/>", if (isTRUE(x$look$bold)) "1" else "0"))
 	if (!is.null(x$look$italic)) props <- c(props, sprintf("<w:i w:val=\"%s\"/>", if (isTRUE(x$look$italic)) "1" else "0"))
+	if (!is.null(x$look$color))  props <- c(props, sprintf("<w:color w:val=\"%s\"/>", toupper(sub("^#", "", x$look$color))))
 	paste0("<w:r><w:rPr>", paste(props, collapse = ""), "</w:rPr><w:t xml:space=\"preserve\">", .docx_xml_escape(x$text), "</w:t></w:r>")
 }
 
@@ -486,4 +512,268 @@ to_wml.act_run_symbol <- function(x, add_ns = FALSE, ...) {
 	out <- data.frame(pos = places[keep], tier = as.character(anchors$tierName[hit[keep]]), stringsAsFactors = FALSE)
 	attr(out, "styles") <- layer_styles
 	out
+}
+
+# ===== SYMBOLS WITHOUT PARTNER =====
+# The places of the print where a multimodal mark stands without its partner
+# (a mark of a layer line the engine paired with nothing, a mark of a verbal
+# line no layer mark aims at) or with a partner it does not stand under. The
+# source is the print itself: the printed lines of the plan, the status of the
+# anchors and their columns. Positions count graphemes of plan$line.
+# Returns data.frame(p = line of the plan, pos, kind = "without_partner" |
+# "not_in_column"). Marks of image lines are never without partner: an image
+# stands at its time when no mark of the verbal line names it (rule 7.3).
+.docx_symbol_marks <- function(plan, result, anchors, symbol_chars) {
+	none <- data.frame(p = integer(0), pos = integer(0), kind = character(0), stringsAsFactors = FALSE)
+	if (is.null(result) || is.null(plan) || nrow(plan) == 0 || length(symbol_chars) == 0) return(none)
+	x <- .docx_marks_frame(plan, result, symbol_chars)
+	if (!is.null(anchors) && nrow(anchors) > 0) {
+		x <- .docx_marks_verbal(x, anchors)
+		# columns first (in the lines under the partner, own lines first), then the marks
+		# that stand elsewhere; one printed mark serves two anchors only at a seam
+		x <- .docx_marks_exact(x, where = "under_own", free = TRUE)
+		x <- .docx_marks_exact(x, where = "under", free = TRUE)
+		x <- .docx_marks_nearest(x, where = "own")
+		x <- .docx_marks_exact(x, where = "under", free = FALSE)
+		x <- .docx_marks_nearest(x, where = "under_own")
+		x <- .docx_marks_nearest(x, where = "under")
+		x <- .docx_marks_nearest(x, where = "block_own")
+	}
+	x <- .docx_marks_rest(x, anchors, result)
+	if (length(x$found) == 0) return(none)
+	out <- do.call(rbind, x$found)
+	out <- out[!duplicated(out[, c("p", "pos")]), , drop = FALSE]
+	out[order(out$p, out$pos), , drop = FALSE]
+}
+
+# The two character styles of the marking; the background as in the mockup of
+# the decision (F2, PLAN_symbols_without_partner_docx.md), red as the errors of
+# the Transcript, yellow for a partner that stands elsewhere.
+.DOCX_SYMBOL_MARK_STYLES <- list(
+	without_partner = list(name = "transcript_symbols_without_partner", background = "#F1A79D"),
+	not_in_column = list(name = "transcript_symbols_not_in_column", background = "#F8D98F"))
+
+# Brings the marking styles the print needs into the document (only those:
+# a print without such symbols keeps its styles.xml). They are based on the
+# character style of the symbols, so font and colour follow it. Returns the
+# document and the style id per kind.
+.docx_mark_styles <- function(doc, profile, kinds) {
+	kinds <- intersect(names(.DOCX_SYMBOL_MARK_STYLES), unique(kinds))
+	if (length(kinds) == 0) return(list(doc = doc, ids = character(0)))
+	styles_file <- file.path(doc$package_dir, "word", "styles.xml")
+	xml <- xml2::read_xml(styles_file)
+	symbol_style <- Filter(function(s) identical(s$type, "character") && isTRUE(s$active) && identical(s$applies, "symbols") && nzchar(s$word), profile$styles)
+	based_on <- if (length(symbol_style) > 0) symbol_style[[length(symbol_style)]]$word else NA_character_
+	from_profile <- identical(profile$word$look, "profile")
+	ids <- character(0)
+	for (kind in kinds) {
+		look <- .DOCX_SYMBOL_MARK_STYLES[[kind]]
+		node <- .docx_style_node(xml, look$name, "character")
+		exists <- !inherits(node, "xml_missing")
+		if (!exists) node <- .docx_style_create(xml, look$name, "character", based_on, based_type = "character")
+		if (from_profile || !exists) .docx_style_appearance(node, list(background = look$background), "character", keys = "background")
+		ids[kind] <- xml2::xml_attr(node, "styleId")
+	}
+	xml2::write_xml(xml, file = styles_file)
+	read_styles <- utils::getFromNamespace("read_docx_styles", "officer")
+	doc$styles <- read_styles(doc$package_dir)
+	list(doc = doc, ids = ids)
+}
+
+# The marks of plan line p with the id of their style; NULL = none.
+.docx_marks_of_line <- function(marks, p, ids) {
+	if (is.null(marks) || length(ids) == 0) return(NULL)
+	mine <- marks[marks$p == p & marks$kind %in% names(ids), , drop = FALSE]
+	if (nrow(mine) == 0) return(NULL)
+	data.frame(pos = mine$pos, style_id = unname(ids[mine$kind]), stringsAsFactors = FALSE)
+}
+
+# The printed lines as graphemes, the marks of every line and whom they are taken by.
+.docx_marks_frame <- function(plan, result, symbol_chars) {
+	n <- nrow(plan)
+	shown <- result$show[plan$row] %in% TRUE
+	is_main <- result$is_main[plan$row] %in% TRUE & shown
+	chars <- lapply(plan$line, function(line) if (is.na(line)) character(0) else helper_text_graphemes_split(line))
+	body_from <- nchar(result$prefix_first[plan$row]) + 1L
+	body_from[is.na(body_from)] <- 1L
+	align <- result$align_chars[plan$row]
+	layer <- rep(list(integer(0)), n)
+	verbal <- rep(list(integer(0)), n)
+	for (p in seq_len(n)) {
+		set <- if (is_main[p]) symbol_chars else if (shown[p] && !is.na(align[p]) && nzchar(align[p])) helper_text_graphemes_split(align[p]) else character(0)
+		at <- which(chars[[p]] %in% set)
+		at <- at[at >= body_from[p]]
+		if (is_main[p]) verbal[[p]] <- at else layer[[p]] <- at
+	}
+	next_main <- rep(n + 1L, n)
+	following <- n + 1L
+	for (p in rev(seq_len(n))) {
+		next_main[p] <- following
+		if (is_main[p]) following <- p
+	}
+	tier <- as.character(result$tierName[plan$row])
+	layer_lines <- which(shown & !is_main)
+	list(plan = plan, chars = chars, shown = shown, is_main = is_main, tier = tier,
+	     point = result$align_mode[plan$row] %in% "point", next_main = next_main,
+	     lines_of_row = split(seq_len(n), plan$row),
+	     lines_of_tier = split(layer_lines, tier[layer_lines]),
+	     layer = layer, verbal = verbal,
+	     taken_layer = lapply(layer, function(at) rep("", length(at))),
+	     taken_verbal = lapply(verbal, function(at) rep(FALSE, length(at))),
+	     set = NULL, found = list())
+}
+
+# The verbal place of every anchor of a layer line that has a column: a typed
+# partner (placed) takes the nearest free mark of its character (a line can be
+# indented after the anchors were placed, as in .docx_symbol_owners); anchors
+# that name the same place share one mark. A mark set by its time (E5) keeps
+# its column and takes no verbal mark.
+.docx_marks_verbal <- function(x, anchors) {
+	set <- anchors[!is.na(anchors$target_col) & !is.na(anchors$target_line) & !is.na(anchors$source_row) &
+	               anchors$status %in% c("placed", "flush_leading", "no_match") &
+	               !(anchors$tierName %in% x$tier[x$is_main]), , drop = FALSE]
+	set$index <- match(rownames(set), rownames(anchors))
+	set$of_char <- as.integer(table(paste(anchors$row, anchors$char))[paste(set$row, set$char)])
+	set$pv <- rep(NA_integer_, nrow(set))
+	set$v <- rep(NA_integer_, nrow(set))
+	key <- paste(set$source_row, set$target_line, set$target_col, set$char)
+	for (k in unique(key)) {
+		same <- which(key == k)
+		j <- same[1]
+		lines <- x$lines_of_row[[as.character(set$source_row[j])]]
+		if (is.null(lines) || set$target_line[j] > length(lines)) next
+		pv <- lines[set$target_line[j]]
+		if (!x$is_main[pv]) next
+		want <- set$prefix_width[j] + set$target_col[j]
+		set$pv[same] <- pv
+		if (!identical(set$status[j], "placed")) {
+			set$v[same] <- want
+			next
+		}
+		free <- which(x$chars[[pv]][x$verbal[[pv]]] == set$char[j] & !x$taken_verbal[[pv]])
+		if (length(free) == 0) next
+		i <- free[which.min(abs(x$verbal[[pv]][free] - want))]
+		set$v[same] <- x$verbal[[pv]][i]
+		x$taken_verbal[[pv]][i] <- TRUE
+	}
+	set <- set[!is.na(set$pv) & !is.na(set$v), , drop = FALSE]
+	set$side <- ifelse(set$type == "open", "o", ifelse(set$type == "close", "c", "oc"))
+	set$at_p <- rep(NA_integer_, nrow(set))
+	set$at_pos <- rep(NA_integer_, nrow(set))
+	set$open <- rep(TRUE, nrow(set))
+	x$set <- set
+	x
+}
+
+# The layer lines anchor j may stand in: "under" = the lines of its tier
+# between its verbal line and the next one, "own" = the lines of its row (a row
+# whose first line docked onto the line above has fewer), nearest first.
+.docx_marks_lines <- function(x, j, where) {
+	set <- x$set
+	pv <- set$pv[j]
+	tier_lines <- x$lines_of_tier[[set$tierName[j]]]
+	if (is.null(tier_lines)) return(integer(0))
+	own <- x$lines_of_row[[as.character(set$row[j])]]
+	if (is.null(own)) own <- integer(0)
+	under <- tier_lines[tier_lines > pv & tier_lines < x$next_main[pv]]
+	switch(where,
+		under = under,
+		under_own = intersect(under, own),
+		own = sort(own),
+		block_own = {
+			o <- own[x$plan$group[own] %in% x$plan$group[pv]]
+			o[order(abs(o - pv))]
+		})
+}
+
+.docx_marks_exact <- function(x, where, free) {
+	for (j in which(x$set$open)) {
+		for (p in .docx_marks_lines(x, j, where)) {
+			taken <- x$taken_layer[[p]]
+			usable <- if (free) taken == "" else nzchar(taken) & !stringr::str_detect(taken, paste0("[", x$set$side[j], "]")) & nchar(taken) < 2
+			i <- which(x$layer[[p]] == x$set$v[j] & x$chars[[p]][x$layer[[p]]] == x$set$char[j] & usable)
+			if (length(i) > 0) {
+				x <- .docx_marks_claim(x, j, p, i[1], moved = FALSE)
+				break
+			}
+		}
+	}
+	x
+}
+
+# A mark that does not stand in the column of its partner: when its row prints
+# all its marks of that character itself, the one of its occurrence, else the
+# nearest free one that keeps the order of the row.
+.docx_marks_nearest <- function(x, where) {
+	for (j in which(x$set$open)) {
+		lines <- .docx_marks_lines(x, j, where)
+		if (where == "own") {
+			hits <- do.call(rbind, lapply(lines, function(p) {
+				k <- which(x$chars[[p]][x$layer[[p]]] == x$set$char[j])
+				if (length(k)) cbind(p, k)
+			}))
+			if (!is.null(hits) && nrow(hits) == x$set$of_char[j] && x$set$occurrence[j] <= nrow(hits)) {
+				h <- hits[x$set$occurrence[j], ]
+				if (x$taken_layer[[h[1]]][h[2]] == "") {
+					x <- .docx_marks_claim(x, j, h[1], h[2], moved = TRUE)
+					next
+				}
+			}
+			lines <- lines[order(abs(lines - x$set$pv[j]))]
+		}
+		for (p in lines) {
+			i <- which(x$chars[[p]][x$layer[[p]]] == x$set$char[j] & x$taken_layer[[p]] == "")
+			i <- i[vapply(i, function(k) .docx_marks_in_order(x, j, p, x$layer[[p]][k]), logical(1))]
+			if (length(i) == 0) next
+			i <- i[which.min(abs(x$layer[[p]][i] - x$set$v[j]))]
+			x <- .docx_marks_claim(x, j, p, i, moved = TRUE)
+			break
+		}
+	}
+	x
+}
+
+.docx_marks_in_order <- function(x, j, p, pos) {
+	set <- x$set
+	mine <- which(set$row == set$row[j] & !is.na(set$at_p))
+	before <- mine[set$index[mine] < set$index[j]]
+	after <- mine[set$index[mine] > set$index[j]]
+	here <- p * 1e5 + pos
+	all(set$at_p[before] * 1e5 + set$at_pos[before] < here) && all(set$at_p[after] * 1e5 + set$at_pos[after] > here)
+}
+
+.docx_marks_claim <- function(x, j, p, i, moved) {
+	x$taken_layer[[p]][i] <- paste0(x$taken_layer[[p]][i], x$set$side[j])
+	x$set$at_p[j] <- p
+	x$set$at_pos[j] <- x$layer[[p]][i]
+	x$set$open[j] <- FALSE
+	kind <- if (identical(x$set$status[j], "no_match") && !x$point[p]) "without_partner" else if (moved && identical(x$set$status[j], "placed")) "not_in_column" else NA_character_
+	if (!is.na(kind)) x$found[[length(x$found) + 1]] <- data.frame(p = p, pos = x$layer[[p]][i], kind = kind, stringsAsFactors = FALSE)
+	x
+}
+
+# What no anchor took: a verbal mark is without partner; a layer mark has no
+# place of its own (no time, no typed partner), the anchors of its kind without
+# a column decide - a leading mark that needs no partner (flush_leading) is none.
+.docx_marks_rest <- function(x, anchors, result) {
+	pool <- if (is.null(anchors) || nrow(anchors) == 0) NULL else
+		anchors[is.na(anchors$target_col) & anchors$status %in% c("no_match", "flush_leading") &
+		        !(result$align_mode[anchors$row] %in% "point"), , drop = FALSE]
+	for (p in seq_along(x$chars)) {
+		left <- x$verbal[[p]][!x$taken_verbal[[p]]]
+		if (length(left) > 0) x$found[[length(x$found) + 1]] <- data.frame(p = p, pos = left, kind = "without_partner", stringsAsFactors = FALSE)
+		if (x$point[p]) next
+		for (pos in x$layer[[p]][x$taken_layer[[p]] == ""]) {
+			k <- if (is.null(pool)) integer(0) else which(pool$tierName == x$tier[p] & pool$char == x$chars[[p]][pos])
+			if (length(k) > 0) {
+				mine <- k[pool$row[k] == x$plan$row[p]]
+				pick <- if (length(mine)) mine[1] else k[which.min(abs(pool$row[k] - x$plan$row[p]))]
+				status <- pool$status[pick]
+				pool <- pool[-pick, , drop = FALSE]
+				if (identical(status, "flush_leading")) next
+			}
+			x$found[[length(x$found) + 1]] <- data.frame(p = p, pos = pos, kind = "without_partner", stringsAsFactors = FALSE)
+		}
+	}
+	x
 }
