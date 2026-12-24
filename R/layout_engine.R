@@ -2845,7 +2845,9 @@ apply_indent_alignment <- function(ann, report, anchor_chars,
 # only as exact as the share of the time, and pictures at one place read as
 # one row in temporal order (decision E5, 2026-12-06).
 .merge_point_lines <- function(lines, pad, timed = rep(FALSE, length(lines)),
-                               limit = Inf) {
+                               limit = Inf, edge = Inf) {
+	lines <- vapply(lines, .point_line_within, character(1), pad = pad,
+	                edge = edge, USE.NAMES = FALSE)
 	merged <- character(0)
 	for (k in seq_along(lines)) {
 		line <- lines[k]
@@ -2866,6 +2868,29 @@ apply_indent_alignment <- function(ann, report, anchor_chars,
 		if (!placed) merged <- c(merged, line)
 	}
 	merged
+}
+
+# A figure number whose mark stands in the last columns would end beyond the
+# right edge: it is printed in the flipped form "04#", the mark keeping its
+# column under the verbal mark (user 2026-12-24, 203_002). Only then, and
+# only where blanks stand in front of it; `edge` is the whole line width.
+.point_line_within <- function(line, pad, edge) {
+	if (!is.finite(edge) || nchar(line) <= edge) return(line)
+	body <- substr(line, pad + 1L, nchar(line))
+	start <- stringr::str_locate(body, "\\S+$")[1, "start"]
+	if (is.na(start)) return(line)
+	figure_mark <- getOption("act.layout.figure.char", "#")
+	label <- substr(body, start, nchar(body))
+	digits <- stringr::str_remove(label, stringr::fixed(figure_mark))
+	if (!startsWith(label, figure_mark) ||
+	    !stringr::str_detect(digits, "^[0-9]+$")) return(line)
+	head <- substr(body, 1L, start - 1L)
+	room <- nchar(head) - nchar(stringr::str_remove(head, "\\s+$"))
+	# one blank stays between this number and a label before it
+	if (nzchar(stringr::str_trim(head))) room <- room - 1L
+	if (room < nchar(digits)) return(line)
+	paste0(substr(line, 1L, pad),
+	       substr(head, 1L, nchar(head) - nchar(digits)), digits, figure_mark)
 }
 
 .overlay_point_line <- function(base, incoming, pad) {
@@ -4748,7 +4773,7 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 					       character(1)), pad,
 					timed = vapply(anchored_entries, function(b) isTRUE(b$timed),
 					               logical(1)),
-					limit = pad + text_width)
+					limit = pad + text_width, edge = text_width)
 				for (ml in merged) {
 					emit(first_row,
 					     .with_row_label(ml, result$prefix_first[first_row],
