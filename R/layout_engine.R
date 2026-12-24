@@ -4736,6 +4736,11 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 			loose_entries <- Filter(function(b) !isTRUE(b$anchored),
 			                        point_buffer)
 			if (length(anchored_entries) > 0) {
+				# one row per image tier where two tiers meet at a mark
+				# (203_047: "15#" was two tiers overlaid in one row)
+				anchored_entries <- anchored_entries[order(vapply(anchored_entries,
+					function(b) enc2utf8(as.character(result$tierName[b$row])),
+					character(1)), method = "radix")]
 				first_row <- anchored_entries[[1]]$row
 				pad <- nchar(result$prefix_cont[first_row])
 				merged <- .merge_point_lines(
@@ -7375,6 +7380,7 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE) {
 	}
 
 	used_main <- character(0)
+	point_plan <- .point_tier_plan(ann, main_rows_all, symbol_times, skip_penalty)
 	handover <- list()
 	takers <- list()
 	rows_list <- list()
@@ -7396,6 +7402,7 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE) {
 		arrow_lead_row <- stringr::str_detect(
 			stringr::str_trim(ann$content[i]), "^[-=]*>+")
 		row_penalty <- if (arrow_lead_row) 10 else skip_penalty
+		point_row <- identical(ann$align_mode[i], "point")
 
 		main_symbols <- NULL
 		for (m in main_rows_all) {
@@ -7439,6 +7446,12 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE) {
 			if (nrow(main_seq) == 0) next
 			main_keys <- paste(main_seq$row, symbol_char, main_seq$occurrence)
 			consumed <- main_keys %in% used_main
+			if (point_row) {
+				consumed <- !(paste(i, "|", main_keys) %in% point_plan$main)
+				layer_seq <- layer_seq[paste(i, symbol_char, layer_seq$occurrence) %in%
+				                       point_plan$layer, , drop = FALSE]
+				if (nrow(layer_seq) == 0) next
+			}
 			shareable <- vapply(main_keys, function(key) {
 				info <- handover[[key]]
 				!is.null(info) && info$trailing &&
@@ -7515,6 +7528,7 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE) {
 						tier = ann$tierName[i], time = seg_layer$time[k],
 						main_row = seg_main$row[m_idx],
 						main_occurrence = seg_main$occurrence[m_idx])
+					if (point_row) next
 					if (key %in% used_main) {
 						handover[[key]] <- NULL
 					} else {
@@ -8175,6 +8189,54 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE) {
 		                        directives$occurrence[k])
 	}, integer(1))
 	directives
+}
+
+# Image marks are matched per tier as a whole, not row by row: matched row
+# by row, an image without a mark of its own (in a pause before the next
+# mark) took that mark, and every later image of the tier moved one mark on
+# (user file 203_047, 2026-12-24). Marks are not shared between image tiers:
+# two sets of images each pair with the marks for themselves.
+# Returns the planned pairs as keys: `layer` = "row char occurrence" of the
+# image marks that get a verbal mark, `main` = "layer row | row char
+# occurrence" of the verbal mark each of them gets.
+.point_tier_plan <- function(ann, main_rows_all, symbol_times, penalty) {
+	layer_keys <- character(0)
+	main_keys <- character(0)
+	rows <- which(ann$align_mode %in% "point" & !is.na(ann$align_chars) &
+	              nzchar(ann$align_chars))
+	for (tier in unique(as.character(ann$tierName[rows]))) {
+		tier_rows <- rows[as.character(ann$tierName[rows]) == tier]
+		for (char in unique(unlist(strsplit(ann$align_chars[tier_rows], "")))) {
+			layer <- .point_marks_by_time(tier_rows, char, symbol_times)
+			main <- .point_marks_by_time(main_rows_all, char, symbol_times)
+			if (is.null(layer) || is.null(main)) next
+			assignment <- monotone_match(layer$time, main$time, penalty)
+			hit <- !is.na(assignment)
+			layer_keys <- c(layer_keys,
+				paste(layer$row, char, layer$occurrence)[hit])
+			main_keys <- c(main_keys, paste(layer$row[hit], "|",
+				paste(main$row[assignment[hit]], char,
+				      main$occurrence[assignment[hit]])))
+		}
+	}
+	list(layer = layer_keys, main = main_keys)
+}
+
+.point_marks_by_time <- function(rows, char, symbol_times) {
+	found <- lapply(rows, function(row) {
+		marks <- symbol_times(row, char)
+		if (is.null(marks) || nrow(marks) == 0) return(NULL)
+		data.frame(row = row, occurrence = marks$occurrence,
+		           index = marks$index, time = marks$time)
+	})
+	found <- do.call(rbind, found)
+	if (is.null(found)) return(NULL)
+	found <- found[!is.na(found$time), , drop = FALSE]
+	if (nrow(found) == 0) return(NULL)
+	# text order within a row, as in the row-wise matching
+	found <- found[order(found$row, found$index), , drop = FALSE]
+	found$time <- stats::ave(found$time, found$row, FUN = cummax)
+	found[order(found$time, found$row, found$index), , drop = FALSE]
 }
 
 monotone_match <- function(layer_times, main_times, penalty) {
