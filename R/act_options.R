@@ -219,6 +219,11 @@
 		group       = "layout",
 		description = "Character in the content of a verbal annotation that marks where the line numbers of a print transcript begin: everything in front of it is printed without line numbers, the line it stands in is line 01 (inside an annotation the line breaks at the character); the first one counts, the character itself is not printed (corpus convention - do not change mid-project)"
 	),
+	act.layout.table.char = list(
+		value       = "\u25a6",
+		group       = "layout",
+		description = "Character in the content of a verbal annotation that marks where a table of stills stands in a print transcript: the table follows the block the character stands in; directly beside the line break character (blanks between the two are allowed) the line breaks there, the table stands in between and the next line names its speaker again; the character itself is not printed (corpus convention - do not change mid-project)"
+	),
 	act.layout.linebreak.char = list(
 		value       = "\u23ce",
 		group       = "layout",

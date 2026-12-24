@@ -48,7 +48,7 @@ helper_layout_render(
 
 \item{symbolOrder}{Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them. They are printed with the closing ones first, then the others in this order and the characters of point tiers last; characters not named keep the order they were typed in. The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.}
 
-\item{insertRows}{Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"end"}: after the last line), \code{sec} (numeric) and \code{text} (character; the line the text output shows at that place, may be empty). The transcript itself is rendered as without them.}
+\item{insertRows}{Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"end"}: after the last line; \code{"mark"}: at the table mark with the number \code{mark}, see the option \code{act.layout.table.char}), \code{sec} (numeric), \code{mark} (integer; the table marks of the verbal tiers counted in print order) and \code{text} (character; the line the text output shows at that place, may be empty). The transcript itself is rendered as without them, except at a table mark that stands beside a line break mark: the line breaks there for the row.}
 }
 \value{
 List with the rendered \code{lines}, the line \code{plan}, the
@@ -63,7 +63,7 @@ single rendering - the \code{anchors} table (as in
 multimodal symbol \code{matches}. With \code{insertRows} also
 \code{inserts}: data.frame with \code{id}, \code{after_plan} (the row
 of \code{plan} the insert row stands after), \code{text}, \code{placed}
-and \code{reason} (why a row has no place).
+and \code{reason} (why a row has no place). \code{tableMarks}: data.frame of the table marks found, in print order (\code{mark}, \code{tierName}, \code{annotationID}, \code{startsec}, \code{sec} the time of the mark, \code{pair} beside a line break mark, \code{used} named by an insert row, \code{cut} the line breaks there).
 }
 \description{
 Renders a single transcript into aligned print-transcript lines using the

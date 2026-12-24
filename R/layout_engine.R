@@ -1991,6 +1991,9 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			               isTRUE(ann$number_lines[previous]))) {
 				# the line that begins the numbering starts a row of its own
 				join <- FALSE
+			} else if (ann$is_main[i] && isTRUE(ann$table_break[i])) {
+				# a table stands in front of this row
+				join <- FALSE
 			} else if (i %in% unmarked_seams && gap <= seam_i) {
 				join <- TRUE
 			} else if (isTRUE(pause_only) &&
@@ -10711,7 +10714,8 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
                                     mm_tier_regex = getOption("act.tier.multimodal.name.regex", "#mm[0-9]*$"),
                                     arrow_startsec = NA_real_,
                                     arrow_endsec = NA_real_,
-                                    arrow_tier = NA_character_) {
+                                    arrow_tier = NA_character_,
+                                    table_marks_used = NULL) {
 	ann <- t@annotations
 	ann$tierName <- as.character(ann$tierName)
 
@@ -10754,6 +10758,8 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 
 	# ===== START OF THE NUMBERING =====
 	ann <- .number_start_split(ann)
+	ann <- .table_mark_split(ann, table_marks_used)
+	table_marks <- attr(ann, "table_marks")
 
 	# ===== SORT: time + tier order =====
 	tier_order <- match(ann$tierName, t@tiers$name)
@@ -10928,6 +10934,8 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 		ann$speaker_base[i] <- current_main_speaker
 	}
 	sameSpeaker_pos <- tolower(ann_prev_main_speaker) == tolower(ann$speaker_base) & is_main_tier
+	# the row after a table names its speaker again
+	sameSpeaker_pos[ann$format.table.break %in% TRUE] <- FALSE
 	if (isTRUE(l[["speaker.repeat"]])) {
 		sameSpeaker_pos <- rep(FALSE, length(sameSpeaker_pos))
 	}
@@ -11232,6 +11240,7 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 		style         = ann$format.style,
 		number_lines  = ann$format.line.nr.show & ann$format.is.main,
 		number_start_extra = ann$format.number.start.extra,
+		table_break   = ann$format.table.break,
 		sigle         = ifelse(ann$format.is.main, ann$format.acronym, NA_character_),
 		sigle_start   = nchar(ann$spacebefore) + nchar(ann$format.line.nr) +
 			nchar(line_sep) + 1L,
@@ -11251,7 +11260,8 @@ prepare_annotations_new <- function(t, l, layout_mode = "gat",
 		arrow_field   = if (arrow_wanted) stringr::str_pad(l[["arrow.shape"]], width = space_width,
 		                                                   side = "right", pad = " ") else NULL,
 		number_width  = max(2L, line_nr_width),
-		acronym_same  = acronym_same
+		acronym_same  = acronym_same,
+		table_marks   = table_marks
 	)
 }
 
@@ -12313,7 +12323,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 # its lines (one line per annotation). "time": after the block that holds the time; a time in a pause or between
 # two blocks: the block before; before the first talk: the first block. "end": after the last line. The plan is
 # not changed. A row without a place says why.
-.layout_inserts <- function(plan, result, insert_rows, layout_mode) {
+.layout_inserts <- function(plan, result, insert_rows, layout_mode, table_marks = NULL) {
 	if (!is.data.frame(insert_rows) || !all(c("id", "anchor") %in% names(insert_rows))) {
 		cli::cli_abort("{.arg insertRows} must be a data.frame with the columns {.field id} and {.field anchor}.")
 	}
@@ -12326,6 +12336,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 	sec <- if (is.null(insert_rows$sec)) rep(NA_real_, count) else suppressWarnings(as.numeric(insert_rows$sec))
 	text <- if (is.null(insert_rows$text)) rep("", count) else as.character(insert_rows$text)
 	text[is.na(text)] <- ""
+	mark <- if (is.null(insert_rows$mark)) rep(NA_integer_, count) else suppressWarnings(as.integer(insert_rows$mark))
 	out <- data.frame(id = id, after_plan = rep(NA_integer_, count), text = text, placed = rep(FALSE, count),
 	                  reason = rep("", count), stringsAsFactors = FALSE)
 	if (count == 0L) return(out)
@@ -12362,7 +12373,20 @@ build_alignment_report <- function(result, plan, transcript_name,
 			out$placed[k] <- TRUE
 			next
 		}
-		if (!identical(anchor[k], "time")) {
+		# a table mark stands for its time; the table of a pair stands in front of
+		# the part that begins at the pair, so only talk before it counts
+		before_only <- FALSE
+		own_tier <- NA_character_
+		if (identical(anchor[k], "mark")) {
+			m <- if (is.null(table_marks)) NA_integer_ else match(mark[k], table_marks$mark)
+			if (is.na(m)) {
+				out$reason[k] <- paste0("table mark not found: ", mark[k])
+				next
+			}
+			sec[k] <- if (table_marks$pair[m]) table_marks$sec[m] else table_marks$place[m]
+			before_only <- table_marks$pair[m]
+			own_tier <- table_marks$tierName[m]
+		} else if (!identical(anchor[k], "time")) {
 			out$reason[k] <- paste0("anchor not known: ", anchor[k])
 			next
 		}
@@ -12390,6 +12414,11 @@ build_alignment_report <- function(result, plan, transcript_name,
 			# the talk that runs at the time, else (a pause, a gap between two blocks) the talk that ended last
 			# before it, at its end; talk without a place: the talk before that
 			before <- which(spoken$startsec <= sec[k] + 0.05)
+			if (!is.na(own_tier)) {
+				same <- before[result$tierName[spoken$row[before]] == own_tier]
+				if (before_only) same <- same[spoken$startsec[same] < sec[k] - 1e-6]
+				if (length(same) > 0L) before <- same
+			}
 			moment <- pmin(sec[k], spoken$endsec[before] - 0.01)
 			turn <- order(-moment)
 			for (j in utils::head(turn, 25L)) {
@@ -12460,7 +12489,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 #' @param insertArrowTierName Character string; tier name of the annotation to mark.
 #' @param style Transcript profile: the name of a profile, the path of a profile file or a profile read with \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.
 #' @param symbolOrder Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them. They are printed with the closing ones first, then the others in this order and the characters of point tiers last; characters not named keep the order they were typed in. The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.
-#' @param insertRows Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"end"}: after the last line), \code{sec} (numeric) and \code{text} (character; the line the text output shows at that place, may be empty). The transcript itself is rendered as without them.
+#' @param insertRows Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"end"}: after the last line; \code{"mark"}: at the table mark with the number \code{mark}, see the option \code{act.layout.table.char}), \code{sec} (numeric), \code{mark} (integer; the table marks of the verbal tiers counted in print order) and \code{text} (character; the line the text output shows at that place, may be empty). The transcript itself is rendered as without them, except at a table mark that stands beside a line break mark: the line breaks there for the row.
 #'
 #' @return List with the rendered \code{lines}, the line \code{plan}, the
 #' engine \code{result} frame (one row per annotation; its column
@@ -12474,7 +12503,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 #' multimodal symbol \code{matches}. With \code{insertRows} also
 #' \code{inserts}: data.frame with \code{id}, \code{after_plan} (the row
 #' of \code{plan} the insert row stands after), \code{text}, \code{placed}
-#' and \code{reason} (why a row has no place).
+#' and \code{reason} (why a row has no place). \code{tableMarks}: data.frame of the table marks found, in print order (\code{mark}, \code{tierName}, \code{annotationID}, \code{startsec}, \code{sec} the time of the mark, \code{place} a time inside the letter after it, \code{pair} beside a line break mark, \code{used} named by an insert row, \code{cut} the line breaks there).
 #'
 #' @export
 helper_layout_render <- function(t,
@@ -12557,6 +12586,124 @@ helper_layout_render <- function(t,
 	ann
 }
 
+# The table marks (option act.layout.table.char) of the verbal annotations in
+# print order: one row per mark with the row of ann, its place in the
+# graphemes, its time by its share of the letters, and whether it forms a
+# pair with a line break mark (nothing or only blanks between the two, either
+# order). The caller that builds insert rows counts the marks with the same
+# function, so both mean the same mark by a number.
+.table_marks_find <- function(ann, is_main = rep(TRUE, nrow(ann))) {
+	found <- data.frame(mark = integer(0), row = integer(0), at = integer(0), pair_at = integer(0),
+	                    tierName = character(0), annotationID = integer(0), startsec = numeric(0),
+	                    sec = numeric(0), place = numeric(0), pair = logical(0), stringsAsFactors = FALSE)
+	mark <- getOption("act.layout.table.char", "\u25a6")
+	if (length(mark) != 1 || is.na(mark) || !nzchar(mark) || nrow(ann) == 0) return(found)
+	breaks <- unique(c(getOption("act.layout.linebreak.char", HARD_BREAK_CHAR), HARD_BREAK_CHAR))
+	rows <- which(is_main %in% TRUE & !is.na(ann$content) &
+		stringr::str_detect(ann$content, stringr::fixed(mark)))
+	rows <- rows[order(ann$startsec[rows], rows)]
+	parts <- lapply(rows, function(r) {
+		graphemes <- helper_text_graphemes_split(ann$content[r])
+		at <- which(graphemes == mark)
+		blank <- stringr::str_detect(graphemes, "^\\s$")
+		# the time of a mark by the letters in front of it: the engine finds the
+		# printed place of a time the same way. `place` lies inside the letter that
+		# follows the mark, so the mark counts for the printed line of that word.
+		letter <- stringr::str_detect(graphemes, "^[\\p{L}\\p{N}]$")
+		letters <- sum(letter)
+		before <- vapply(at, function(a) sum(letter[seq_len(a)]), numeric(1))
+		share <- function(count) if (letters == 0L) rep(0, length(count)) else pmax(count, 0) / letters
+		pair_at <- vapply(at, function(a) {
+			left <- a - 1L
+			while (left >= 1L && blank[left]) left <- left - 1L
+			right <- a + 1L
+			while (right <= length(graphemes) && blank[right]) right <- right + 1L
+			if (right <= length(graphemes) && graphemes[right] %in% breaks) right
+			else if (left >= 1L && graphemes[left] %in% breaks) left
+			else NA_integer_
+		}, integer(1))
+		data.frame(mark = NA_integer_, row = r, at = at, pair_at = pair_at,
+		           tierName = as.character(ann$tierName[r]),
+		           annotationID = if (is.null(ann$annotationID)) NA_integer_ else ann$annotationID[r],
+		           startsec = ann$startsec[r],
+		           sec = ann$startsec[r] + (ann$endsec[r] - ann$startsec[r]) * share(before),
+		           place = ann$startsec[r] + (ann$endsec[r] - ann$startsec[r]) * share(pmin(before + 0.5, letters - 0.5)),
+		           pair = !is.na(pair_at), stringsAsFactors = FALSE)
+	})
+	if (length(parts) == 0) return(found)
+	found <- do.call(rbind, parts)
+	found$mark <- seq_len(nrow(found))
+	found
+}
+
+# The table mark is never printed. Alone it changes nothing else: the block
+# stays whole and the table stands after it. As a pair with a line break mark
+# and with a table to show, the annotation is cut in two at the pair, so the
+# table stands between the parts and the second part begins a row of its own
+# with the speaker named again (user 24.12.2026). A pair at the edge of an
+# annotation cuts nothing: the next row of the tier begins anew. A pair
+# without a table keeps its line break mark, which breaks as ever.
+.table_mark_split <- function(ann, marks_used = NULL) {
+	ann$format.table.break <- FALSE
+	marks <- .table_marks_find(ann, ann$format.is.main)
+	mark <- getOption("act.layout.table.char", "\u25a6")
+	valid <- length(mark) == 1 && !is.na(mark) && nzchar(mark)
+	marks$used <- marks$mark %in% marks_used
+	marks$cut <- rep(FALSE, nrow(marks))
+	breaks <- unique(c(getOption("act.layout.linebreak.char", HARD_BREAK_CHAR), HARD_BREAK_CHAR))
+	added <- list()
+	for (r in unique(marks$row)) {
+		own <- marks[marks$row == r & marks$pair & marks$used, , drop = FALSE]
+		if (nrow(own) == 0) next
+		graphemes <- helper_text_graphemes_split(ann$content[r])
+		silent <- graphemes == mark | graphemes %in% breaks | stringr::str_detect(graphemes, "^\\s$")
+		piece <- rep(1L, length(graphemes))
+		drop <- rep(FALSE, length(graphemes))
+		times <- ann$startsec[r]
+		begins_anew <- FALSE
+		next_anew <- FALSE
+		for (k in seq_len(nrow(own))) {
+			from <- min(own$at[k], own$pair_at[k])
+			to <- max(own$at[k], own$pair_at[k])
+			drop[from:to] <- TRUE
+			talk_before <- any(!silent[seq_len(from - 1L)] & piece[seq_len(from - 1L)] == max(piece))
+			after <- seq_len(length(graphemes) - to) + to
+			talk_after <- any(!silent[after])
+			if (talk_before && talk_after) {
+				piece[after] <- max(piece) + 1L
+				times <- c(times, own$sec[k])
+				marks$cut[marks$mark == own$mark[k]] <- TRUE
+			} else if (talk_after) {
+				if (max(piece) == 1L) begins_anew <- TRUE
+			} else if (talk_before) {
+				next_anew <- TRUE
+			}
+		}
+		text_of <- function(p) paste(graphemes[piece == p & !drop], collapse = "")
+		times <- c(times, ann$endsec[r])
+		if (begins_anew) ann$format.table.break[r] <- TRUE
+		for (p in seq_len(max(piece))[-1]) {
+			second <- ann[r, , drop = FALSE]
+			second$content <- text_of(p)
+			second$startsec <- times[p]
+			second$endsec <- times[p + 1L]
+			second$format.table.break <- TRUE
+			added[[length(added) + 1L]] <- second
+		}
+		if (next_anew) {
+			later <- which(ann$format.is.main & ann$tierName == ann$tierName[r] &
+				ann$startsec >= ann$endsec[r] - 1e-9 & seq_len(nrow(ann)) != r)
+			if (length(later) > 0) ann$format.table.break[later[which.min(ann$startsec[later])]] <- TRUE
+		}
+		ann$content[r] <- text_of(1L)
+		ann$endsec[r] <- times[2]
+	}
+	if (length(added) > 0) ann <- rbind(ann, do.call(rbind, added))
+	if (valid) ann$content <- stringr::str_replace_all(ann$content, stringr::fixed(mark), "")
+	attr(ann, "table_marks") <- marks[, c("mark", "tierName", "annotationID", "startsec", "sec", "place", "pair", "used", "cut")]
+	ann
+}
+
 # Works on a resolved layout (see .style_layout), so export_docx and
 # export_txt render with the layout they already validated and resolved.
 .layout_render <- function(t, l,
@@ -12593,6 +12740,12 @@ helper_layout_render <- function(t,
 		if (!is.null(insertRows)) empty$inserts <- .layout_inserts(NULL, NULL, insertRows, layout_mode)
 		return(empty)
 	}
+	# the table marks that have a table to show: only they cut their annotation
+	table_marks_used <- if (is.data.frame(insertRows) && !is.null(insertRows$mark) && !is.null(insertRows$anchor)) {
+		suppressWarnings(as.integer(insertRows$mark[insertRows$anchor %in% "mark"]))
+	} else {
+		NULL
+	}
 	run <- function(number_width_min) {
 		prep <- prepare_annotations_new(t, l, layout_mode = layout_mode,
 		                                fig_replace = advanced$fig.replace,
@@ -12605,7 +12758,8 @@ helper_layout_render <- function(t,
 		                                mm_tier_regex = getOption("act.tier.multimodal.name.regex", "#mm[0-9]*$"),
 		                                arrow_startsec = insertArrowStartsec,
 		                                arrow_endsec = insertArrowEndsec,
-		                                arrow_tier = insertArrowTierName)
+		                                arrow_tier = insertArrowTierName,
+		                                table_marks_used = table_marks_used)
 		.layout_progress_start()
 		on.exit(.layout_progress_clear(), add = TRUE)
 		result <- align_and_render(prep$engine_ann, prep$engine_width,
@@ -12656,14 +12810,15 @@ helper_layout_render <- function(t,
 	if (!is.null(need) && need > out$prep$number_width) out <- run(need)
 	prep <- out$prep; result <- out$result; plan <- out$plan
 	# insert rows stand beside the plan: the print without them is the same print
-	inserts <- if (is.null(insertRows)) NULL else .layout_inserts(plan, result, insertRows, layout_mode)
+	inserts <- if (is.null(insertRows)) NULL else .layout_inserts(plan, result, insertRows, layout_mode, prep$table_marks)
 	lines <- .layout_assemble_lines(plan, result, layout_mode,
 	                                space_lines = isTRUE(profile$space.lines), inserts = inserts)
 	out <- list(lines = lines, plan = plan, result = result, transcript = t,
 	     engineWidth = prep$engine_width, layoutMode = layout_mode,
 	     anchors = .layout_collect_anchors(result),
 	     pairs = attr(result, "bracket_pairs"),
-	     matches = attr(result, "mm_matches"))
+	     matches = attr(result, "mm_matches"),
+	     tableMarks = prep$table_marks)
 	if (!is.null(inserts)) out$inserts <- inserts
 	out
 }

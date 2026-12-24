@@ -63,7 +63,8 @@ transcripts_update_normalization <- function(x,
 		getOption("act.layout.linebreak.char", "\u23ce"),
 		getOption("act.layout.keeptogether.char", "\u203f"),
 		getOption("act.layout.rectangle.char", "\u25ad"),
-		getOption("act.layout.numberstart.char", "\u2460")), algo = "xxhash64")
+		getOption("act.layout.numberstart.char", "\u2460"),
+		getOption("act.layout.table.char", "\u25a6")), algo = "xxhash64")
 
 	#=== check if the matrix works
 	if (length(mymatrix) > 0) {
@@ -133,7 +134,7 @@ transcripts_update_normalization <- function(x,
 		if (length(all.content) > 0) {
 			all.norm <- stringr::str_to_lower(all.content)
 			# The layout marker characters (options act.layout.linebreak.char,
-			# act.layout.keeptogether.char, act.layout.numberstart.char and
+			# act.layout.keeptogether.char, act.layout.numberstart.char, act.layout.table.char and
 			# act.layout.rectangle.char with its number) are ALWAYS stripped, before and independent of the
 			# user matrix: search must find the words even when a matrix does
 			# not know the markers.
@@ -151,6 +152,11 @@ transcripts_update_normalization <- function(x,
 			if (nzchar(numberstart_char)) {
 				all.norm <- stringr::str_replace_all(all.norm,
 					stringr::fixed(numberstart_char), "")
+			}
+			table_char <- getOption("act.layout.table.char", "\u25a6")
+			if (nzchar(table_char)) {
+				all.norm <- stringr::str_replace_all(all.norm,
+					stringr::fixed(table_char), "")
 			}
 			rectangle_char <- getOption("act.layout.rectangle.char", "\u25ad")
 			if (nzchar(rectangle_char)) {

@@ -78,7 +78,7 @@ export_printtranscript(...)
 
 \item{symbolOrder}{Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them (closing ones first, then the others in this order, characters of point tiers last). The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.}
 
-\item{insertRows}{Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"end"}: after the last line), \code{sec} (numeric) and \code{text} (character; the line the text output shows at that place, may be empty). The text shows the \code{text} of a row at its place.}
+\item{insertRows}{Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"end"}: after the last line; \code{"mark"}: at the table mark with the number \code{mark}, see the option \code{act.layout.table.char}), \code{sec} (numeric), \code{mark} (integer; the table marks of the verbal tiers counted in print order) and \code{text} (character; the line the text output shows at that place, may be empty). The text shows the \code{text} of a row at its place.}
 
 \item{...}{Arguments passed to \code{export_txt()}.}
 }
