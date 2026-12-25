@@ -154,6 +154,9 @@ helper_audio_voice_needs <- function(voice) {
 #' @param output Character; path of the WAV to write. An existing file is not
 #'   replaced.
 #' @param voice List; the specification.
+#' @param work Character; an existing folder for the working copies of the
+#'   sound. They are removed at the end. \code{NULL} (the default) = the
+#'   temporary folder of the session.
 #'
 #' @return The path of the output, invisibly. A missing program ends in an
 #'   error of class \code{act_voice_tool_missing}.
@@ -168,12 +171,12 @@ helper_audio_voice_needs <- function(voice) {
 #'   voice = list(steps = list(list(kind = "shift", timbre = 1.15, pitch = 0.85))))
 #' }
 #'
-helper_audio_voice_apply <- function(input, output, voice) {
-	.audio_voice_apply(input = input, output = output, voice = voice, seed = NULL)
+helper_audio_voice_apply <- function(input, output, voice, work = NULL) {
+	.audio_voice_apply(input = input, output = output, voice = voice, seed = NULL, work = work)
 }
 
 # seed is for tests only: it fixes the wandering curves
-.audio_voice_apply <- function(input, output, voice, seed = NULL) {
+.audio_voice_apply <- function(input, output, voice, seed = NULL, work = NULL) {
 	problems <- helper_audio_voice_check(voice)
 	if (length(problems)) {
 		cli::cli_abort(c("The voice specification is not valid.", stats::setNames(.audio_voice_cli_escape(problems), rep("x", length(problems)))))
@@ -182,7 +185,10 @@ helper_audio_voice_apply <- function(input, output, voice) {
 	if (file.exists(output)) cli::cli_abort("{.file {output}} exists already, it is not replaced.")
 	.audio_voice_require(voice)
 
-	work <- tempfile("voice_")
+	if (!is.null(work) && !(is.character(work) && length(work) == 1 && !is.na(work) && dir.exists(work))) {
+		cli::cli_abort("{.arg work} is not an existing folder.")
+	}
+	work <- tempfile("voice_", tmpdir = if (is.null(work)) tempdir() else work)
 	dir.create(work)
 	on.exit(unlink(work, recursive = TRUE), add = TRUE)
 
