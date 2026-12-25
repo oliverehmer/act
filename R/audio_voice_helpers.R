@@ -194,6 +194,8 @@ helper_audio_voice_apply <- function(input, output, voice) {
 	for (i in seq_along(voice$steps)) {
 		next_wav <- file.path(work, sprintf("step%d.wav", i))
 		.audio_voice_step(voice$steps[[i]], current, next_wav, info, seed, work)
+		# uncompressed copies of a long recording are large: none is kept longer than it is read
+		unlink(current)
 		current <- next_wav
 	}
 	if (!file.copy(current, output, overwrite = FALSE)) cli::cli_abort("Could not write {.file {output}}.")
@@ -282,5 +284,108 @@ helper_audio_hum_apply <- function(input, output) {
 			class = "act_voice_tool_missing", tool = "praat", option = "act.path.praat")
 	}
 	.audio_voice_praat_run("voice_hum.praat", input, output, list())
+	invisible(output)
+}
+
+#' Helper: The values a voice step takes
+#'
+#' @return Named list, one entry per kind of step; each holds the values of the
+#'   kind with \code{min}, \code{max}, \code{required} and \code{whole}.
+#'
+#' @seealso \link{helper_audio_voice_check}
+#'
+#' @export
+#'
+#' @examples
+#' act::helper_audio_voice_ranges()$mcadams
+#'
+helper_audio_voice_ranges <- function() .audio_voice_ranges()
+
+#' Helper: The kinds of voice steps
+#'
+#' @return List with the character vectors \code{method} (voice methods) and
+#'   \code{effect} (effects).
+#'
+#' @seealso \link{helper_audio_voice_check}
+#'
+#' @export
+#'
+#' @examples
+#' act::helper_audio_voice_kinds()$effect
+#'
+helper_audio_voice_kinds <- function() {
+	list(method = .audio_voice_method_kinds(), effect = .audio_voice_effect_kinds())
+}
+
+#' Helper: Sampling rate, channels and length of a sound file
+#'
+#' @param path Character; path of a sound file (WAV).
+#'
+#' @return List with \code{rate} (Hz), \code{samples} (per channel) and
+#'   \code{channels}. An error when the file holds no sound.
+#'
+#' @export
+#'
+#' @examples
+#' \dontrun{
+#' act::helper_audio_voice_probe("talk.wav")
+#' }
+#'
+helper_audio_voice_probe <- function(path) .audio_voice_probe(path)
+
+#' Helper: The path of Rubber Band
+#'
+#' The program of the option \code{act.path.rubberband}; without the option the
+#' one on the search path or in the Homebrew folders.
+#'
+#' @return Character; \code{""} when there is none.
+#'
+#' @seealso \link{helper_audio_voice_tools}
+#'
+#' @export
+#'
+#' @examples
+#' act::helper_audio_voice_rubberband_path()
+#'
+helper_audio_voice_rubberband_path <- function() .audio_voice_rubberband_path()
+
+#' Helper: Apply voice steps without checking them
+#'
+#' Applies the steps one after the other, like \link{helper_audio_voice_apply},
+#' but the values may lie outside what a voice disguise may use: meant for
+#' computing a disguise back (to hear or to measure how much of it can be
+#' undone). Nothing is checked. A sound made this way is only played or
+#' measured, it must never be exported or passed on. Wandering curves are
+#' always drawn with the same seed.
+#'
+#' @param input Character; path of a WAV (16 bit).
+#' @param output Character; path of the WAV to write. An existing file is not
+#'   replaced.
+#' @param steps List of steps as in \link{helper_audio_voice_check}.
+#' @param work Character; existing folder for the files in between. They stay
+#'   there, the caller deletes the folder.
+#'
+#' @return The path of the output, invisibly.
+#'
+#' @export
+#'
+#' @examples
+#' \dontrun{
+#' work <- tempfile()
+#' dir.create(work)
+#' act::helper_audio_voice_apply_unchecked("talk_disguised.wav", "talk_back.wav",
+#'   steps = list(list(kind = "mcadams", alpha = 1.25)), work = work)
+#' unlink(work, recursive = TRUE)
+#' }
+#'
+helper_audio_voice_apply_unchecked <- function(input, output, steps, work) {
+	info <- .audio_voice_probe(input)
+	current <- input
+	for (i in seq_along(steps)) {
+		target <- file.path(work, sprintf("back%d.wav", i))
+		.audio_voice_step(steps[[i]], current, target, info, 1, work)
+		current <- target
+	}
+	if (!file.copy(current, output)) cli::cli_abort("The sound could not be written to {.file {output}}.")
 	invisible(output)
 }
