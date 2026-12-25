@@ -18,12 +18,18 @@
 #'   \item \code{"rm"}: files to delete (no error when missing). With
 #'     \code{onSuccess = TRUE} in the entry they are deleted only when every
 #'     ffmpeg line before succeeded; otherwise they are kept, so that the
-#'     script can be run again.
+#'     script can be run again. A called script (\code{"script"}) that
+#'     ends with an error counts as a failed ffmpeg line.
 #'   \item \code{"comment"}: one text, written as a comment line.
 #'   \item \code{"echo"}: one text, printed when the script runs.
 #'   \item \code{"script"}: one script file to run.
 #'   \item \code{"blank"}: an empty line.
 #' }
+#'
+#' A script with an \code{onSuccess} entry ends with an error when one of its
+#' ffmpeg lines or called scripts failed, so that a script calling it can see
+#' it. On Windows such a script keeps its variables to itself
+#' (\code{setlocal}).
 #'
 #' On Windows paths starting with \code{/} are written with backslashes and
 #' \code{\%} is doubled.
@@ -62,7 +68,8 @@ helper_cutlist_lines <- function(entries,
 	out <- if (os == "win" && isTRUE(header)) c("@echo off", "chcp 65001 >nul") else character(0)
 	# only scripts that ask for it note a failed ffmpeg; cmd keeps variables across called scripts
 	checked <- any(vapply(entries, function(e) isTRUE(e$onSuccess), logical(1)))
-	if (checked) out <- c(out, if (os == "mac") "ACT_FAILED=0" else "set \"ACT_FAILED=\"")
+	# setlocal: a called checked script would otherwise clear the flag of its caller
+	if (checked) out <- c(out, if (os == "mac") "ACT_FAILED=0" else c("setlocal", "set \"ACT_FAILED=\""))
 	failed <- if (os == "mac") " || ACT_FAILED=1" else " || set \"ACT_FAILED=1\""
 	kept   <- "Helper files are kept: ffmpeg reported an error."
 	for (e in entries) {
@@ -86,11 +93,15 @@ helper_cutlist_lines <- function(entries,
 			           else paste("del /f /q", paste(.cutlist_quote(a, "win"), collapse = " "), "2>nul"),
 			comment  = if (os == "mac") paste0("#", a[1]) else paste0("REM ", a[1]),
 			echo     = if (os == "mac") paste("echo", shQuote(a[1], type = "sh")) else paste("echo", .cutlist_win_path(a[1])),
-			script   = if (os == "mac") paste("sh", .cutlist_quote(a[1], "mac"))
-			           else paste0("call \"", .cutlist_win_path(a[1]), "\""),
+			script   = if (os == "mac") paste0("sh ", .cutlist_quote(a[1], "mac"), if (checked) failed)
+			           else c(paste0("call \"", .cutlist_win_path(a[1]), "\""),
+			                  if (checked) "if errorlevel 1 set \"ACT_FAILED=1\""),
 			blank    = "",
 			cli::cli_abort("Unknown cut list entry type {.val {e$type}}."))
 		out <- c(out, unname(line))
 	}
+	# the exit status tells a calling script; cmd /c exit sets it without leaving the script
+	if (checked) out <- c(out, if (os == "mac") "[ \"$ACT_FAILED\" = 0 ]"
+	                           else "if defined ACT_FAILED (cmd /c exit 1) else (cmd /c exit 0)")
 	out
 }

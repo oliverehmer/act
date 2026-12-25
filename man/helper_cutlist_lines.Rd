@@ -53,12 +53,18 @@ not installed.
 \item \code{"rm"}: files to delete (no error when missing). With
 \code{onSuccess = TRUE} in the entry they are deleted only when every
 ffmpeg line before succeeded; otherwise they are kept, so that the
-script can be run again.
+script can be run again. A called script (\code{"script"}) that
+ends with an error counts as a failed ffmpeg line.
 \item \code{"comment"}: one text, written as a comment line.
 \item \code{"echo"}: one text, printed when the script runs.
 \item \code{"script"}: one script file to run.
 \item \code{"blank"}: an empty line.
 }
+
+A script with an \code{onSuccess} entry ends with an error when one of its
+ffmpeg lines or called scripts failed, so that a script calling it can see
+it. On Windows such a script keeps its variables to itself
+(\code{setlocal}).
 
 On Windows paths starting with \code{/} are written with backslashes and
 \code{\%} is doubled.
