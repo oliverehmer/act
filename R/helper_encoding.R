@@ -115,7 +115,7 @@ helper_encoding_file_detect <- function(filePath) {
 #'
 #' High-level reader that combines encoding detection with decoding,
 #' UTF-8 BOM stripping, optional XML declaration check
-#' (for EAF/EXB files), and optional header verification (e.g. TextGrid).
+#' (for .eaf/.exb files), and optional header verification (e.g. .TextGrid).
 #'
 #' The function reads the file with the detected encoding, removes a
 #' leading UTF-8 BOM character from line 1 if present, and (for XML
@@ -131,7 +131,7 @@ helper_encoding_file_detect <- function(filePath) {
 #'   If \code{NULL}, no header check is performed.
 #' @param fileType Character string; one of \code{"textgrid"},
 #'   \code{"eaf"}, \code{"exb"}, \code{"srt"}, or \code{NULL}. Controls
-#'   XML declaration detection for EAF/EXB files even when line 1 does
+#'   XML declaration detection for .eaf/.exb files even when line 1 does
 #'   not start with \code{"<?xml"}.
 #' @param verbose Logical; if \code{TRUE} (default) warnings are emitted
 #'   via \code{cli::cli_warn()}. If \code{FALSE}, only the return value

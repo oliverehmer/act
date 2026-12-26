@@ -1,4 +1,4 @@
-#' Create print transcripts, media cutlists and srt subtitles for all search results
+#' Create print transcripts, media cutlists and .srt subtitles for all search results
 #'
 #' This function will call the following functions:
 #' - \code{act_cuts_printtranscript} to create print transcripts,

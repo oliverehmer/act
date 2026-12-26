@@ -21,17 +21,17 @@ search_results_export(
 
 \item{sheetName}{Character string, set the name of the excel sheet.}
 
-\item{saveAsCSV}{Logical; if \code{TRUE} results will be saved as CSV file; Logical; if \code{FALSE} a XLS file will be saved.}
+\item{saveAsCSV}{Logical; if \code{TRUE} results will be saved as .csv file; Logical; if \code{FALSE} a .xls file will be saved.}
 
-\item{encoding}{Character string; text encoding for CSV files.}
+\item{encoding}{Character string; text encoding for .csv files.}
 
 \item{separator}{Character; single character that is used to separate the columns.}
 
 \item{overwrite}{Logical; if \code{TRUE} existing files will be overwritten}
 }
 \description{
-Search results from a search object will be saved to a Excel-XLSX or a CSV (comma separated values) file.
-By default a XLSX file will be saved. If you want to save a CSV file, use \code{saveAsCSV=TRUE}.
+Search results from a search object will be saved to an .xlsx or a .csv (comma separated values) file.
+By default a .xlsx file will be saved. If you want to save a .csv file, use \code{saveAsCSV=TRUE}.
 Please note:
 \itemize{
 \item The function will '=' signs at the beginning of annotation by ".=". This is because the content would be interpreted as the beginning of a formula (leading to an error).

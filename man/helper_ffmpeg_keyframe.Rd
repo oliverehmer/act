@@ -18,7 +18,7 @@ track, see \link{helper_ffmpeg_args}. \code{NULL} reads it from the file.}
 Numeric; the keyframe time in seconds, or \code{startsec} when
 the file is not a video or no keyframe was found. The attribute
 \code{found} tells the two apart: \code{TRUE} for a keyframe read from
-the file, \code{FALSE} when the lookup failed (not an MP4/MOV file, file
+the file, \code{FALSE} when the lookup failed (not an .mp4/.mov file, file
 missing, ffprobe missing, failed or timed out, no keyframe at or before
 \code{startsec}).
 }

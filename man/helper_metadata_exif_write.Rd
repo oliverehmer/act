@@ -2,12 +2,12 @@
 % Please edit documentation in R/metadata_helpers.R
 \name{helper_metadata_exif_write}
 \alias{helper_metadata_exif_write}
-\title{Write act.* tags into the EXIF UserComment of a JPG file}
+\title{Write act.* tags into the EXIF UserComment of a .jpg file}
 \usage{
 helper_metadata_exif_write(file, sourcePath, startsec, clipID)
 }
 \arguments{
-\item{file}{Character vector. Path(s) to the JPG file(s) to tag.}
+\item{file}{Character vector. Path(s) to the .jpg file(s) to tag.}
 
 \item{sourcePath}{Character vector. Full path to the source media file
 each still was extracted from (recycled).}

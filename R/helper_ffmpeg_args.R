@@ -1,7 +1,7 @@
 #' Helper: Build the FFmpeg arguments for an image output
 #'
 #' Builds the argument vector (without the program name) for one FFmpeg call
-#' that writes a single image (JPG or PNG). All image outputs of act and mica
+#' that writes a single image (.jpg or .png). All image outputs of act and mica
 #' are built here, so the rules for reading video sources apply in one place:
 #' \itemize{
 #'   \item The seek is done in two stages: a fast seek to one second before
@@ -12,7 +12,7 @@
 #'   instead.
 #'   With a filter, the rest is cut by a \code{trim} at the start of the
 #'   filter chain instead, so the filter only processes the target frame.
-#'   \item The seek target is the time as players that honour the edit list
+#'   \item The seek target is the time as players that honor the edit list
 #'   of the file show it (ELAN with AVFoundation, browsers): the edit list
 #'   offset of the video track is added, and the frame that is on screen at
 #'   that moment is taken (not the next one). With the option
@@ -20,11 +20,11 @@
 #'   added. Camera files with B-frames
 #'   carry an offset of their reorder delay (e.g. 2 frames), cuts made with
 #'   stream copy may carry any offset.
-#'   \item Video inputs (mp4, mov, m4a, m4v) get \code{-ignore_editlist 1
+#'   \item Video inputs (.mp4, .mov, .m4a, .m4v) get \code{-ignore_editlist 1
 #'   -avoid_negative_ts make_zero} in front of \code{-i}. Without these flags a
 #'   file with an edit list delivers a black frame. Image inputs never get them
 #'   (the image demuxer rejects the option).
-#'   \item JPG outputs are written with \code{-q:v} derived from
+#'   \item .jpg outputs are written with \code{-q:v} derived from
 #'   \code{imageQuality}.
 #' }
 #'
@@ -45,7 +45,7 @@
 #'   (\code{-filter_complex}). Cannot be combined with \code{videoFilter}.
 #' @param filterMap Character or \code{NULL}; output label of the filter graph
 #'   that is written (\code{-map}).
-#' @param imageQuality Numeric; JPG quality from 1 (worst) to 100 (best).
+#' @param imageQuality Numeric; .jpg quality from 1 (worst) to 100 (best).
 #'   Default is the option \code{act.ffmpeg.image.quality}.
 #' @param maxHeight Integer or \code{NULL}; scale the image down to this height
 #'   (never up). Only together with \code{videoFilter} or without a filter.
@@ -93,7 +93,7 @@ helper_ffmpeg_args <- function(output,
 	}
 	out_ext <- tolower(tools::file_ext(output))
 	if (!out_ext %in% c("jpg", "jpeg", "png")) {
-		cli::cli_abort("Output format {.val {out_ext}} is not supported (jpg, jpeg, png).")
+		cli::cli_abort("Output format {.val {out_ext}} is not supported (.jpg, .jpeg, .png).")
 	}
 
 	args <- c("-hide_banner", "-loglevel", "error")
@@ -148,12 +148,12 @@ helper_ffmpeg_args <- function(output,
 #' Helper: Build the FFmpeg arguments for a video clip
 #'
 #' Builds the argument vector (without the program name) for one FFmpeg call
-#' that writes a video clip (MP4). The rules of \link{helper_ffmpeg_args}
+#' that writes a video clip (.mp4). The rules of \link{helper_ffmpeg_args}
 #' apply to the picture: exact two-stage seek, edit list flags for video
 #' inputs, and the picture of a clip starts with the frame that players
-#' honouring the edit list (ELAN with AVFoundation) show at \code{startsec}.
+#' honoring the edit list (ELAN with AVFoundation) show at \code{startsec}.
 #' The sound is read from a second input of the same file (or
-#' \code{audioInput}) with its own seek: its edit list is honoured, so the
+#' \code{audioInput}) with its own seek: its edit list is honored, so the
 #' encoder delay at the start of AAC tracks is skipped like ELAN does, and
 #' picture and sound are in sync as in ELAN.
 #' An AAC encoder shifts its output by 1024 samples, which no player
@@ -182,9 +182,9 @@ helper_ffmpeg_args <- function(output,
 #' B-frames (\code{-bf 0}): with B-frames the picture of a file without edit
 #' list starts two frames after the sound. The frame rate is set explicitly
 #' (\code{-r}): after the trim the encoder would otherwise assume the time
-#' base as frame rate and, with a bit rate, write grey frames at the start.
+#' base as frame rate and, with a bit rate, write gray frames at the start.
 #'
-#' @param output Character; path of the clip (mp4, mov or m4v).
+#' @param output Character; path of the clip (.mp4, .mov or .m4v).
 #' @param input Character; path of the source video.
 #' @param startsec Numeric; start in seconds on the timeline of the file as
 #'   players show it.
@@ -242,7 +242,7 @@ helper_ffmpeg_args <- function(output,
 #'   \code{act.ffmpeg.video.hardware}.
 #' @param videoCodecCopyFail Character; what happens when
 #'   \code{videoCodecCopy} is \code{TRUE} and no keyframe could be found
-#'   (ffprobe missing or failed, source not readable or not an MP4/MOV file):
+#'   (ffprobe missing or failed, source not readable or not an .mp4/.mov file):
 #'   \code{"abort"} stops with an error, \code{"encode"} encodes the clip as
 #'   with \code{videoCodecCopy = FALSE} and shows a warning. Default is the
 #'   option \code{act.ffmpeg.video.codec.copy.fail}.
@@ -295,7 +295,7 @@ helper_ffmpeg_args_clip <- function(output,
 		cli::cli_abort("Parameter {.arg output} is missing.")
 	}
 	if (!tolower(tools::file_ext(output)) %in% c("mp4", "mov", "m4v")) {
-		cli::cli_abort("Output format {.val {tools::file_ext(output)}} is not supported (mp4, mov, m4v).")
+		cli::cli_abort("Output format {.val {tools::file_ext(output)}} is not supported (.mp4, .mov, .m4v).")
 	}
 	if (!is.null(videoFilter) && !is.null(filterComplex)) {
 		cli::cli_abort("Use either {.arg videoFilter} or {.arg filterComplex}, not both.")
@@ -435,17 +435,17 @@ helper_ffmpeg_args_clip <- function(output,
 #' Helper: Build the FFmpeg arguments for a sound file
 #'
 #' Builds the argument vector (without the program name) for one FFmpeg call
-#' that writes a sound file (wav, mp3 or m4a) from a sound or video source.
-#' The sound of an MP4/MOV source is read with its edit list honoured, as ELAN
+#' that writes a sound file (.wav, .mp3 or .m4a) from a sound or video source.
+#' The sound of an .mp4/.mov source is read with its edit list honored, as ELAN
 #' plays it (with \code{act.media.timeline = "raw"} it is ignored, as VLC
-#' does). Without filter, a wav/aif from a source of the same format and an
-#' mp3 from an mp3 are copied as they are; otherwise a wav/aif is written with
-#' the bit depth and sample rate of the source, mp3 and m4a are encoded with
+#' does). Without filter, a .wav/.aif from a source of the same format and an
+#' .mp3 from an .mp3 are copied as they are; otherwise a .wav/.aif is written with
+#' the bit depth and sample rate of the source, .mp3 and .m4a are encoded with
 #' \code{act.ffmpeg.audio.bitrate}. A source without sound track is refused
-#' with an error. An m4a gets noise of one step of 16 bit samples as the last
+#' with an error. An .m4a gets noise of one step of 16 bit samples as the last
 #' filter, see \link{helper_ffmpeg_args_clip}.
 #'
-#' @param output Character; path of the sound file (wav, aif, aiff, mp3 or m4a).
+#' @param output Character; path of the sound file (.wav, .aif, .aiff, .mp3 or .m4a).
 #' @param input Character; path of the source.
 #' @param startsec Numeric; start in seconds.
 #' @param duration Numeric; length in seconds.
@@ -455,7 +455,7 @@ helper_ffmpeg_args_clip <- function(output,
 #'   \code{[0:a]} and writing \code{audioMap}, e.g. \code{graph} of
 #'   \link{helper_audio_filter_parts}.
 #' @param audioMap Character; output label of \code{filterComplex}.
-#' @param audioBitrate Character; bit rate of mp3 and m4a. Default is the
+#' @param audioBitrate Character; bit rate of .mp3 and .m4a. Default is the
 #'   option \code{act.ffmpeg.audio.bitrate}.
 #' @param metadataArgs Character vector or \code{NULL}; further output
 #'   arguments.
@@ -488,7 +488,7 @@ helper_ffmpeg_args_audio <- function(output,
 	}
 	out_ext <- tolower(tools::file_ext(output))
 	if (!out_ext %in% c("wav", "aif", "aiff", "mp3", "m4a")) {
-		cli::cli_abort("Output format {.val {out_ext}} is not supported (wav, aif, aiff, mp3, m4a).")
+		cli::cli_abort("Output format {.val {out_ext}} is not supported (.wav, .aif, .aiff, .mp3, .m4a).")
 	}
 	if (!is.null(audioFilter) && !is.null(filterComplex)) {
 		cli::cli_abort("Use either {.arg audioFilter} or {.arg filterComplex}, not both.")
@@ -595,7 +595,7 @@ helper_ffmpeg_run <- function(args, output, what = "ffmpeg", quiet = FALSE) {
 #' @return Numeric; the keyframe time in seconds, or \code{startsec} when
 #'   the file is not a video or no keyframe was found. The attribute
 #'   \code{found} tells the two apart: \code{TRUE} for a keyframe read from
-#'   the file, \code{FALSE} when the lookup failed (not an MP4/MOV file, file
+#'   the file, \code{FALSE} when the lookup failed (not an .mp4/.mov file, file
 #'   missing, ffprobe missing, failed or timed out, no keyframe at or before
 #'   \code{startsec}).
 #'
@@ -629,11 +629,11 @@ helper_ffmpeg_keyframe <- function(input, startsec, videoOffset = NULL) {
 
 # ===== INTERNAL HELPERS =====
 
-#' Helper: FFmpeg input flags of an MP4/MOV source
+#' Helper: FFmpeg input flags of an .mp4/.mov source
 #'
 #' The demuxer flags that go directly before the \code{-i} of a source in an
-#' MP4/MOV container (mp4, m4a, m4v, mov) whose picture is read: \code{-ignore_editlist 1 -avoid_negative_ts make_zero}.
-#' Other files (images, wav, ...) get none - the image demuxer would abort on
+#' .mp4/.mov container (.mp4, .m4a, .m4v, .mov) whose picture is read: \code{-ignore_editlist 1 -avoid_negative_ts make_zero}.
+#' Other files (images, .wav, ...) get none - the image demuxer would abort on
 #' them.
 #'
 #' @param filePath Character string; path of the source.

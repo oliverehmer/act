@@ -23,9 +23,9 @@
 #' \emph{Output format}\cr
 #' The output format is predefined by in the options:
 #' * Video cuts are built by \link{helper_ffmpeg_args_clip}: picture and sound start at the time ELAN shows (edit list alignment), H.264 yuv420p with the options \code{act.ffmpeg.video.bitrate}, \code{.crf}, \code{.keyframe_interval}, \code{.max_height}, \code{.max_width} and AAC with \code{act.ffmpeg.audio.bitrate}.
-#' * Audio cuts are built by \link{helper_ffmpeg_args_audio}: copied without filter, otherwise written with the bit depth of the source; mp3 with \code{act.ffmpeg.audio.bitrate}.
+#' * Audio cuts are built by \link{helper_ffmpeg_args_audio}: copied without filter, otherwise written with the bit depth of the source; .mp3 with \code{act.ffmpeg.audio.bitrate}.
 #' * The channel versions (\code{_ch1}, \code{_ch2}) are stereo files with the left resp. right channel on both sides; the filters come from \link{helper_audio_filter_parts}.
-#' * Stills and thumbnails are built by \link{helper_ffmpeg_args} (exact seek, JPG quality from \code{act.ffmpeg.image.quality}; thumbnails at most \code{act.ffmpeg.thumbnail.max_height} pixels high); each still gets the act.* EXIF comment through an exiftool line in the cut list (skipped when exiftool is not installed).
+#' * Stills and thumbnails are built by \link{helper_ffmpeg_args} (exact seek, .jpg quality from \code{act.ffmpeg.image.quality}; thumbnails at most \code{act.ffmpeg.thumbnail.max_height} pixels high); each still gets the act.* EXIF comment through an exiftool line in the cut list (skipped when exiftool is not installed).
 #'  
 #'  
 #' \emph{Extract stills}\cr

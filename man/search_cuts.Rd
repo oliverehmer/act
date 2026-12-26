@@ -2,7 +2,7 @@
 % Please edit documentation in R/search_cuts.R
 \name{search_cuts}
 \alias{search_cuts}
-\title{Create print transcripts, media cutlists and srt subtitles for all search results}
+\title{Create print transcripts, media cutlists and .srt subtitles for all search results}
 \usage{
 search_cuts(
   x,

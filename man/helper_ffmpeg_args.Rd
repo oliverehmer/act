@@ -46,7 +46,7 @@ palette image) appended after the main input.}
 \item{filterMap}{Character or \code{NULL}; output label of the filter graph
 that is written (\code{-map}).}
 
-\item{imageQuality}{Numeric; JPG quality from 1 (worst) to 100 (best).
+\item{imageQuality}{Numeric; .jpg quality from 1 (worst) to 100 (best).
 Default is the option \code{act.ffmpeg.image.quality}.}
 
 \item{maxHeight}{Integer or \code{NULL}; scale the image down to this height
@@ -70,7 +70,7 @@ Character vector of FFmpeg arguments.
 }
 \description{
 Builds the argument vector (without the program name) for one FFmpeg call
-that writes a single image (JPG or PNG). All image outputs of act and mica
+that writes a single image (.jpg or .png). All image outputs of act and mica
 are built here, so the rules for reading video sources apply in one place:
 \itemize{
 \item The seek is done in two stages: a fast seek to one second before
@@ -81,7 +81,7 @@ keyframe but decoded after it (B-frames): it then delivers the keyframe
 instead.
 With a filter, the rest is cut by a \code{trim} at the start of the
 filter chain instead, so the filter only processes the target frame.
-\item The seek target is the time as players that honour the edit list
+\item The seek target is the time as players that honor the edit list
 of the file show it (ELAN with AVFoundation, browsers): the edit list
 offset of the video track is added, and the frame that is on screen at
 that moment is taken (not the next one). With the option
@@ -89,11 +89,11 @@ that moment is taken (not the next one). With the option
 added. Camera files with B-frames
 carry an offset of their reorder delay (e.g. 2 frames), cuts made with
 stream copy may carry any offset.
-\item Video inputs (mp4, mov, m4a, m4v) get \code{-ignore_editlist 1
+\item Video inputs (.mp4, .mov, .m4a, .m4v) get \code{-ignore_editlist 1
   -avoid_negative_ts make_zero} in front of \code{-i}. Without these flags a
 file with an edit list delivers a black frame. Image inputs never get them
 (the image demuxer rejects the option).
-\item JPG outputs are written with \code{-q:v} derived from
+\item .jpg outputs are written with \code{-q:v} derived from
 \code{imageQuality}.
 }
 }

@@ -78,7 +78,7 @@
 	act.media.timeline = list(
 		value       = "editlist",
 		group       = "media",
-		description = "Time line on which stills and cuts are taken, matching the player the annotations were made with: 'editlist' (default) honours the edit list of MP4/MOV files like ELAN with AV Foundation or JavaFX and the browser; 'raw' ignores it like ELAN with the VLC player library. In both cases the frame on screen at the given time is taken."
+		description = "Time line on which stills and cuts are taken, matching the player the annotations were made with: 'editlist' (default) honors the edit list of .mp4/.mov files like ELAN with AV Foundation or JavaFX and the browser; 'raw' ignores it like ELAN with the VLC player library. In both cases the frame on screen at the given time is taken."
 	),
 	act.media.ffprobe.timeout = list(
 		value       = 10,
@@ -89,7 +89,7 @@
 	act.time.format.transcript = list(
 		value       = "h:mm:ss.s",
 		group       = "export",
-		description = "Time format in transcript outputs (DOCX/TXT header source line, layout reports). One of h:mm:ss.s, h:mm:ss.ss, h:mm:ss:ff, mm:ss.ss, s.s, s.ss."
+		description = "Time format in transcript outputs (.docx/.txt header source line, layout reports). One of h:mm:ss.s, h:mm:ss.ss, h:mm:ss:ff, mm:ss.ss, s.s, s.ss."
 	),
 
 	act.cutlist.os = list(
@@ -111,7 +111,7 @@
 	act.ffmpeg.write_metadata = list(
 		value       = TRUE,
 		group       = "ffmpeg",
-		description = "Write act.* metadata tags (and timecode track for MP4) into cut files. See helper_metadata_ffmpeg_args() and helper_metadata_exif_write()."
+		description = "Write act.* metadata tags (and timecode track for .mp4) into cut files. See helper_metadata_ffmpeg_args() and helper_metadata_exif_write()."
 	),
 	act.ffmpeg.audio.normalize = list(
 		value       = TRUE,
@@ -171,12 +171,12 @@
 	act.ffmpeg.audio.bitrate = list(
 		value       = "192k",
 		group       = "ffmpeg",
-		description = "Bit rate of AAC sound in clips and of MP3 files."
+		description = "Bit rate of AAC sound in clips and of .mp3 files."
 	),
 	act.ffmpeg.image.quality = list(
 		value       = 100,
 		group       = "ffmpeg",
-		description = "JPG quality of still images from 1 (worst) to 100 (best); converted to the ffmpeg scale -q:v 31..2. ROI crops always use the best quality."
+		description = ".jpg quality of still images from 1 (worst) to 100 (best); converted to the ffmpeg scale -q:v 31..2. ROI crops always use the best quality."
 	),
 	act.ffmpeg.thumbnail.max_height = list(
 		value       = 720L,

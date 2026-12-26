@@ -105,7 +105,7 @@ import_eaf <- function(filePath=NULL,
 	myeaf.merge <- stringr::str_c(myeaf, collapse = "\n")
 	if (!stringr::str_detect(myeaf.merge, pattern="http://www.mpi.nl/tools/elan/EAFv3.0.xsd" )) {
 		t@import.result 		<- "error"
-		t@load.message   <- "File not recognized as eaf file version EAFv3.0.xsd"
+		t@load.message   <- "File not recognized as .eaf file version EAFv3.0.xsd"
 		return(t)
 	}
 	#remove a strange unicode character

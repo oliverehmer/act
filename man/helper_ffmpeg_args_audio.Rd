@@ -18,7 +18,7 @@ helper_ffmpeg_args_audio(
 )
 }
 \arguments{
-\item{output}{Character; path of the sound file (wav, aif, aiff, mp3 or m4a).}
+\item{output}{Character; path of the sound file (.wav, .aif, .aiff, .mp3 or .m4a).}
 
 \item{input}{Character; path of the source.}
 
@@ -35,7 +35,7 @@ helper_ffmpeg_args_audio(
 
 \item{audioMap}{Character; output label of \code{filterComplex}.}
 
-\item{audioBitrate}{Character; bit rate of mp3 and m4a. Default is the
+\item{audioBitrate}{Character; bit rate of .mp3 and .m4a. Default is the
 option \code{act.ffmpeg.audio.bitrate}.}
 
 \item{metadataArgs}{Character vector or \code{NULL}; further output
@@ -49,14 +49,14 @@ Character vector of FFmpeg arguments.
 }
 \description{
 Builds the argument vector (without the program name) for one FFmpeg call
-that writes a sound file (wav, mp3 or m4a) from a sound or video source.
-The sound of an MP4/MOV source is read with its edit list honoured, as ELAN
+that writes a sound file (.wav, .mp3 or .m4a) from a sound or video source.
+The sound of an .mp4/.mov source is read with its edit list honored, as ELAN
 plays it (with \code{act.media.timeline = "raw"} it is ignored, as VLC
-does). Without filter, a wav/aif from a source of the same format and an
-mp3 from an mp3 are copied as they are; otherwise a wav/aif is written with
-the bit depth and sample rate of the source, mp3 and m4a are encoded with
+does). Without filter, a .wav/.aif from a source of the same format and an
+.mp3 from an .mp3 are copied as they are; otherwise a .wav/.aif is written with
+the bit depth and sample rate of the source, .mp3 and .m4a are encoded with
 \code{act.ffmpeg.audio.bitrate}. A source without sound track is refused
-with an error. An m4a gets noise of one step of 16 bit samples as the last
+with an error. An .m4a gets noise of one step of 16 bit samples as the last
 filter, see \link{helper_ffmpeg_args_clip}.
 }
 \examples{

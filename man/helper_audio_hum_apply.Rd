@@ -7,9 +7,9 @@
 helper_audio_hum_apply(input, output)
 }
 \arguments{
-\item{input}{Character; path of a sound file (WAV).}
+\item{input}{Character; path of a sound file (.wav).}
 
-\item{output}{Character; path of the WAV to write (mono, 44.1 kHz). An
+\item{output}{Character; path of the .wav to write (mono, 44.1 kHz). An
 existing file is not replaced.}
 }
 \value{

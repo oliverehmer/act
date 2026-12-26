@@ -6,7 +6,7 @@
 #' @param revertReplacements Logical, when exporting search results from act, '=' at the beginning of lines are replaced by '.=", and in numbers the decimal separator '.' is replaced by a ",". If \code{TRUE}, this replacement will be reverted when importing search results.
 #' @param sheetName Character string, set the name of the excel sheet containing the data.
 #' @param encoding Character string; text encoding in the case of CVS files.
-#' @param separator Character; single character that is used to separate the columns in CSV files.
+#' @param separator Character; single character that is used to separate the columns in .csv files.
 #'
 #' @return Search object.
 #' 

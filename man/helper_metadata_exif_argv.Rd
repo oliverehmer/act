@@ -2,12 +2,12 @@
 % Please edit documentation in R/metadata_helpers.R
 \name{helper_metadata_exif_argv}
 \alias{helper_metadata_exif_argv}
-\title{Build the exiftool arguments that write act.* tags into JPG files}
+\title{Build the exiftool arguments that write act.* tags into .jpg files}
 \usage{
 helper_metadata_exif_argv(file, sourcePath, startsec, clipID)
 }
 \arguments{
-\item{file}{Character vector. Path(s) to the JPG file(s).}
+\item{file}{Character vector. Path(s) to the .jpg file(s).}
 
 \item{sourcePath}{Character vector. Source media file of each still (recycled).}
 
@@ -20,7 +20,7 @@ Character vector of exiftool arguments.
 }
 \description{
 Returns the argument vector (without the program name) for ONE exiftool
-call that writes the EXIF \code{UserComment} of several JPG files, each with
+call that writes the EXIF \code{UserComment} of several .jpg files, each with
 its own value (\code{-execute} between the files, \code{-q} and
 \code{-overwrite_original} as common arguments). Used for direct writing
 (\code{\link[=helper_metadata_exif_write]{helper_metadata_exif_write()}}) and for the exiftool line in cut list

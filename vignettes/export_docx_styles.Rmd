@@ -17,7 +17,7 @@ The print transcripts of `act` (`export_docx()`, `export_txt()`,
 `search_cuts_printtranscript()`, `corpus_export()` and `helper_layout_render()`)
 take their whole format from a **transcript profile**: line structure, speaker
 acronyms, tier styles, character styles, the Word template and the settings of
-the alignment engine. A profile is a JSON file.
+the alignment engine. A profile is a .json file.
 
 ```r
 # profiles that can be found
