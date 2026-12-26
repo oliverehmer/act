@@ -42,7 +42,16 @@ search_makefilter <- function( x,
 		}
 	}
 
-	if (is.null(filterTranscriptNames)) {	filterTranscriptNames <- names(x@transcripts)	}
+	if (is.null(filterTranscriptNames)) {
+		filterTranscriptNames <- names(x@transcripts)
+	} else {
+		# a name the corpus does not hold gave a raw slot error of R further down (x@transcripts[name] is NULL)
+		unknown <- setdiff(filterTranscriptNames, names(x@transcripts))
+		if (length(unknown) > 0) {
+			cli::cli_warn(c("{length(unknown)} transcript name{?s} not in the corpus, left out: {.val {unknown}}"))
+			filterTranscriptNames <- intersect(filterTranscriptNames, names(x@transcripts))
+		}
+	}
 
 	if (!is.null(filterTranscriptIncludeRegex)) {
 		if (filterTranscriptIncludeRegex!="") {

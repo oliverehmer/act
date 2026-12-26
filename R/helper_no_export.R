@@ -94,10 +94,12 @@
 # @examples
 # print("")
 
-.validate_resource <- function(loaded_path, package_path) {
+.validate_resource <- function(loaded_path, package_path, encoding = "UTF-8") {
 	if (!file.exists(package_path)) return(TRUE)
 	if (!file.exists(loaded_path)) return(TRUE)
 
+	# read like matrix_load() reads the matrix: without quote / fileEncoding a search pattern with # or an
+	# apostrophe cut the header line short here
 	helper_read_cols <- function(path) {
 		ext <- tolower(tools::file_ext(path))
 		if (ext == "xlsx") {
@@ -109,44 +111,45 @@
 			}
 			return(result)
 		} else if (ext == "csv") {
-			cols <- colnames(utils::read.table(path, header = TRUE, sep = ";", nrows = 1))
+			cols <- colnames(utils::read.table(path, header = TRUE, sep = ";", nrows = 1, quote = "\"", comment.char = "", fileEncoding = encoding, encoding = encoding))
 			return(list("Sheet1" = cols))
 		}
 		return(NULL)
 	}
 
-	tryCatch({
-		pkg_cols <- helper_read_cols(package_path)
-		loaded_cols <- helper_read_cols(loaded_path)
+	pkg_cols <- tryCatch(helper_read_cols(package_path), error = function(e) NULL)
+	if (is.null(pkg_cols)) return(TRUE)
+	loaded_cols <- tryCatch(helper_read_cols(loaded_path), error = function(e) e)
+	if (inherits(loaded_cols, "error")) {
+		cli::cli_alert_warning("Resource validation failed: {.path {loaded_path}} could not be read ({conditionMessage(loaded_cols)})")
+		cli::cli_alert_info("  Falling back to package version.")
+		return(FALSE)
+	}
+	if (is.null(loaded_cols)) return(TRUE)
 
-		if (is.null(pkg_cols) || is.null(loaded_cols)) return(TRUE)
-
-		issues <- character()
-		for (s in names(pkg_cols)) {
-			matching_sheet <- if (s %in% names(loaded_cols)) s else if (length(loaded_cols) == 1) names(loaded_cols)[1] else NULL
-			if (is.null(matching_sheet)) {
-				issues <- c(issues, paste0('Sheet "', s, '": missing entirely'))
-				next
-			}
-			missing <- setdiff(pkg_cols[[s]], loaded_cols[[matching_sheet]])
-			if (length(missing) > 0) {
-				issues <- c(issues, paste0('Sheet "', s, '": missing column(s): ', paste(missing, collapse = ", ")))
-			}
+	issues <- character()
+	for (s in names(pkg_cols)) {
+		# a table of one sheet (the csv of the package) is compared with the first sheet, the one matrix_load() reads
+		matching_sheet <- if (s %in% names(loaded_cols)) s else if (length(loaded_cols) == 1 || length(pkg_cols) == 1) names(loaded_cols)[1] else NULL
+		if (is.null(matching_sheet)) {
+			issues <- c(issues, paste0('Sheet "', s, '": missing entirely'))
+			next
 		}
-
-		if (length(issues) > 0) {
-			cli::cli_alert_warning("Resource validation failed: {.path {loaded_path}}")
-			for (issue in issues) {
-				cli::cli_text("  {issue}")
-			}
-			cli::cli_alert_info("  Falling back to package version.")
-			return(FALSE)
+		missing <- setdiff(pkg_cols[[s]], loaded_cols[[matching_sheet]])
+		if (length(missing) > 0) {
+			issues <- c(issues, paste0('Sheet "', s, '": missing column(s): ', paste(missing, collapse = ", ")))
 		}
-		return(TRUE)
-	}, error = function(e) {
-		cli::cli_alert_warning("Resource validation error: {e$message}")
-		return(TRUE)
-	})
+	}
+
+	if (length(issues) > 0) {
+		cli::cli_alert_warning("Resource validation failed: {.path {loaded_path}}")
+		for (issue in issues) {
+			cli::cli_text("  {issue}")
+		}
+		cli::cli_alert_info("  Falling back to package version.")
+		return(FALSE)
+	}
+	return(TRUE)
 }
 
 .strip_invalid_xml_chars <- function(x) {

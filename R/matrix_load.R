@@ -40,7 +40,7 @@ matrix_load <- function(path=NULL,
 			if (tolower(tools::file_ext(path)) == "xlsx") colnames(openxlsx2::read_xlsx(path, sheet = 1)) else
 				colnames(utils::read.table(path, header = TRUE, sep = ";", nrows = 1, quote = "\"", comment.char = "", fileEncoding = encoding, encoding = encoding)),
 			error = function(e) character(0))
-		if (!all(c("search", "replace") %in% own.columns) && !.validate_resource(path, package_path)) {
+		if (!all(c("search", "replace") %in% own.columns) && !.validate_resource(loaded_path = path, package_path = package_path, encoding = encoding)) {
 			path <- package_path
 		}
 	}
