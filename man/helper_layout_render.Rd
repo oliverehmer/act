@@ -63,7 +63,7 @@ single rendering - the \code{anchors} table (as in
 multimodal symbol \code{matches}. With \code{insertRows} also
 \code{inserts}: data.frame with \code{id}, \code{after_plan} (the row
 of \code{plan} the insert row stands after), \code{text}, \code{placed}
-and \code{reason} (why a row has no place). \code{tableMarks}: data.frame of the table marks found, in print order (\code{mark}, \code{tierName}, \code{annotationID}, \code{startsec}, \code{sec} the time of the mark, \code{pair} beside a line break mark, \code{used} named by an insert row, \code{cut} the line breaks there).
+and \code{reason} (why a row has no place). \code{tableMarks}: data.frame of the table marks found, in print order (\code{mark}, \code{tierName}, \code{annotationID}, \code{startsec}, \code{sec} the time of the mark, \code{place} a time inside the letter after it, \code{pair} beside a line break mark, \code{used} named by an insert row, \code{cut} the line breaks there).
 }
 \description{
 Renders a single transcript into aligned print-transcript lines using the
