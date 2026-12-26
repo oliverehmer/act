@@ -1088,7 +1088,16 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 		breaks <- integer(0)
 		splits <- list()
 		my_matches <- mm_matches[mm_matches$main_row == main_row, , drop = FALSE]
-		for (k in seq_len(nrow(my_matches))) {
+		# rule i: a description that came out on two lines without a rectangle asks its verbal line to break
+		# in front of its mark; the mark is named by its place in the printed row, never by a typed count
+		forced <- .wrapped_asked(main_row)
+		for (k in seq_len(nrow(my_matches) + nrow(forced))) {
+			if (k > nrow(my_matches)) {
+				asked <- forced[k - nrow(my_matches), , drop = FALSE]
+				index <- .symbol_index_in_text(graphemes, asked$char, asked$n)
+				hit <- positions[positions$char == asked$char & positions$occurrence == asked$n, , drop = FALSE]
+				if (is.na(index) || index <= 1L || nrow(hit) == 0) next
+			} else {
 			# only symbols that OPEN a description with text behind it
 			layer_row <- my_matches$layer_row[k]
 			# the matches count the marks as typed, the layer text is folded: behind a folded seam the mark was looked up
@@ -1115,6 +1124,7 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 			index <- .symbol_index_in_text(graphemes, my_matches$char[k],
 			                               printed)
 			if (is.na(index) || index <= 1L) next
+			}
 			symbol_index <- index
 			# Never break INSIDE a marker cluster: the break moves in
 			# front of the whole cluster, so "+&" stays together (user
@@ -13474,7 +13484,7 @@ report_render_warnings <- function(result, transcript_name = "") {
 # Probe (AL-CONT-LEAD): fill in front of a closing mark that was measured before a line break is given back.
 # The surplus is read from the finished print (fill dashes of the layer line in front of the mark) and the
 # engine runs once more with it.
-.align_and_render_once <- function(...) {
+.align_and_render_once_1 <- function(...) {
 	.PROBE$shrink <- NULL
 	res <- .align_and_render_once_0(...)
 	hints <- .probe_shrink_find(res)
@@ -13617,4 +13627,61 @@ report_render_warnings <- function(result, transcript_name = "") {
 	main <- which(ann$is_main %in% TRUE & !is.na(ann$text))
 	ann$text[main] <- stringr::str_replace_all(ann$text[main], paste0("(", HARD_BREAK_CHAR, cls, "+) (?=[^\\s])"), "\\1")
 	ann
+}
+
+# ===== RULE I: A DESCRIPTION STAYS ON ONE LINE =====
+# Without a rectangle a description is not set on two lines: where a pass printed one so, the verbal line
+# breaks in front of the mark that opens it and the pass runs again (user 26.12.2026, 208_034 line 67).
+# Asked only where the print shows it, so every description that fits today stays as it is.
+.align_and_render_once <- function(...) {
+	.PROBE$wrapped <- NULL
+	on.exit(.PROBE$wrapped <- NULL, add = TRUE)
+	res <- .align_and_render_once_1(...)
+	hung <- function(a) sum(lengths(a$hang_lines))
+	for (round in seq_len(6L)) {
+		found <- .wrapped_find(res)
+		if (is.null(found)) break
+		known <- .PROBE$wrapped
+		found <- found[!paste(found$row, found$char, found$n) %in% paste(known$row, known$char, known$n), , drop = FALSE]
+		if (nrow(found) == 0L) break
+		.PROBE$wrapped <- rbind(known, found[1, , drop = FALSE])
+		again <- tryCatch(.align_and_render_once_1(...), error = function(e) NULL)
+		if (is.null(again) || hung(again) >= hung(res)) { .PROBE$wrapped <- known; .PROBE$wrapped_skip <- rbind(.PROBE$wrapped_skip, found[1, , drop = FALSE]); next }
+		res <- again
+	}
+	.PROBE$wrapped_skip <- NULL
+	res
+}
+.wrapped_asked <- function(main_row) {
+	asked <- .PROBE$wrapped
+	if (is.null(asked)) return(data.frame(row = integer(0), char = character(0), n = integer(0), stringsAsFactors = FALSE))
+	asked[asked$row == main_row, , drop = FALSE]
+}
+# The marks that open a description printed on two lines: verbal row, character, place in the printed row.
+.wrapped_find <- function(res) {
+	marks <- setdiff(unique(unlist(strsplit(res$align_chars[!is.na(res$align_chars)], ""))), "[")
+	ref_main <- attr(res, "ref_main")
+	if (length(marks) == 0L || is.null(ref_main) || is.null(res$hang_lines)) return(NULL)
+	out <- list()
+	for (i in which(lengths(res$hang_lines) > 0L)) {
+		r <- ref_main[i]
+		if (is.na(r) || isTRUE(res$plain_rectangle[i])) next
+		for (line in res$hang_lines[[i]]) {
+			if (line < 2L || line > length(res$rendered_lines[[i]])) next
+			g <- helper_text_graphemes_split(res$rendered_lines[[i]][line - 1L])
+			opens <- which(g %in% marks & c(g[-1], " ") != " " & !(c(g[-1], " ") %in% marks))
+			if (length(opens) == 0L) next
+			at <- opens[length(opens)]
+			main <- lapply(res$rendered_lines[[r]], helper_text_graphemes_split)
+			cols <- which(g %in% marks); where <- which(vapply(main, function(m) length(m) >= at && all(m[cols] == g[cols]), logical(1)))
+			if (length(where) != 1L) next
+			n <- sum(unlist(main[seq_len(where - 1L)]) == g[at]) + sum(main[[where]][seq_len(at)] == g[at])
+			out[[length(out) + 1L]] <- data.frame(row = r, char = g[at], n = n, stringsAsFactors = FALSE)
+		}
+	}
+	if (length(out) == 0L) return(NULL)
+	found <- unique(do.call(rbind, out))
+	skip <- .PROBE$wrapped_skip
+	found <- found[!paste(found$row, found$char, found$n) %in% paste(skip$row, skip$char, skip$n), , drop = FALSE]
+	if (nrow(found) == 0L) NULL else found
 }
