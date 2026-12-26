@@ -4,7 +4,7 @@
 \alias{helper_audio_voice_apply}
 \title{Helper: Disguise the voice of a sound file}
 \usage{
-helper_audio_voice_apply(input, output, voice)
+helper_audio_voice_apply(input, output, voice, work = NULL)
 }
 \arguments{
 \item{input}{Character; path of a sound file (WAV).}
@@ -13,6 +13,10 @@ helper_audio_voice_apply(input, output, voice)
 replaced.}
 
 \item{voice}{List; the specification.}
+
+\item{work}{Character; an existing folder for the working copies of the
+sound. They are removed at the end. \code{NULL} (the default) = the
+temporary folder of the session.}
 }
 \value{
 The path of the output, invisibly. A missing program ends in an
