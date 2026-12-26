@@ -157,7 +157,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	invisible(NULL)
 }
 
-.align_and_render_once <- function(ann, text_body_width, arrow_mode = "stem",
+.align_and_render_once_0 <- function(ann, text_body_width, arrow_mode = "stem",
                                    verbal_align = TRUE, layout_mode = "gat",
                                    symbol_merge = FALSE, time_tolerance = 0.5,
                                    time_tolerance_point = 0.2,
@@ -278,6 +278,9 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		                                  point_chars, no_fold = no_fold,
 		                                  layer_order = layer_order,
 		                                  layer_rows = layer_rows)
+	}
+	if (length(mm_anchor_chars) > 0 && nrow(mm_matches) > 0) {
+		ann <- apply_latch_mark_sides(ann, mm_matches, merge_map, mm_anchor_chars, point_chars)
 	}
 	# Two passes over the MAIN rows: the first one only measures where the
 	# symbols end up, the second one renders for real. Only with the
@@ -527,6 +530,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 				                 main_fragment_starts, arrow_mode, all_anchor_chars)
 			}, max_blanks = SMALL_SHORTAGE_MAX)
 	}
+	ann <- .probe_shrink_apply(ann, all_anchor_chars)
 	seam_rerun <- FALSE
 	if (nrow(mm_matches) > 0 && is.finite(text_body_width)) {
 		measured <- .render_main_positions(ann, pairs, text_body_width,
@@ -550,6 +554,13 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			}
 		}
 		if (!seam_rerun && seam_rounds < 3L) {
+			single <- .probe_seams_single(ann, ann_base, mm_matches_base, merge_map, measured, all_anchor_chars)
+			for (s in seq_len(if (is.null(single)) 0L else nrow(single))) {
+				d <- .probe_seam_double(ann_base, mm_matches_base, single$layer_row[s], single$char[s], single$k[s])
+				ann_base <- d$ann; mm_matches_base <- d$mm
+				d <- .probe_seam_double(ann_base_seamless, mm_matches_seamless, single$layer_row[s], single$char[s], single$k[s])
+				ann_base_seamless <- d$ann; mm_matches_seamless <- d$mm
+			}
 			seams <- .seams_at_line_edge(ann, ann_base, mm_matches_base, merge_map, measured,
 			                             all_anchor_chars)
 			seams <- seams[!(paste(seams$layer_row, seams$char, seams$layer_close) %in% seam_rejected), ,
@@ -1172,6 +1183,19 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 			if (position < length(graphemes) &&
 			    stringr::str_detect(graphemes[position + 1L], "^\\s$")) {
 				graphemes <- graphemes[-(position + 1L)]
+			}
+			# a cluster of marks and '=' that already holds a break gets no second one
+			edge <- c(anchor_chars, "=", HARD_BREAK_CHAR)
+			lo <- position; while (lo > 1L && graphemes[lo - 1L] %in% edge) lo <- lo - 1L
+			hi <- position; while (hi < length(graphemes) && graphemes[hi + 1L] %in% edge) hi <- hi + 1L
+			if (graphemes[position] %in% edge && any(graphemes[lo:hi] == HARD_BREAK_CHAR)) next
+			# a '=' behind the opening mark goes to the upper line: the line never breaks inside marks and '=' (user 26.12.2026, C)
+			latch <- position
+			while (latch < length(graphemes) && graphemes[latch + 1L] %in% anchor_chars) latch <- latch + 1L
+			if (latch < length(graphemes) && graphemes[latch + 1L] == "=" && position > 1L &&
+			    graphemes[position - 1L] %in% anchor_chars) {
+				graphemes <- append(graphemes[-(latch + 1L)], "=", after = position - 1L)
+				position <- position + 1L
 			}
 			graphemes <- append(graphemes, HARD_BREAK_CHAR, after = position - 1L)
 		}
@@ -1818,6 +1842,20 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 				}
 			}
 		}
+		# a line never breaks inside a cluster of marks and '=': closing marks, then '=', end the upper line; what opens
+		# starts the lower one (user 26.12.2026, K3 and C)
+		cluster_at <- first:last
+		if (any(graphemes[cluster_at] == "=")) {
+			is_latch <- graphemes[cluster_at] == "="
+			closes <- vapply(cluster_at, function(at) {
+				if (graphemes[at] == "=" || at %in% opening_half) return(FALSE)
+				if (at %in% closing_half) return(TRUE)
+				!is.null(mm_matches) && .main_symbol_closes(ann, mm_matches, merge_map, r, graphemes, at, anchor_chars)
+			}, logical(1))
+			graphemes[cluster_at] <- c(graphemes[cluster_at][closes], graphemes[cluster_at][is_latch],
+			                           graphemes[cluster_at][!closes & !is_latch])
+			position <- first + sum(closes) + sum(is_latch)
+		}
 		if (position <= 1L) next
 		graphemes <- append(graphemes, HARD_BREAK_CHAR, after = position - 1L)
 		ann$text[r] <- paste(graphemes, collapse = "")
@@ -1902,6 +1940,14 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 	after <- index + 1L
 	while (after < length(layer) && stringr::str_detect(layer[after], "^\\s$")) after <- after + 1L
 	stringr::str_detect(layer[after], "^[\\p{L}\\p{N}]$")
+}
+
+.layer_symbol_inner <- function(ann, merge_map, layer_row, char, occurrence, anchor_chars = character(0)) {
+	layer <- helper_text_graphemes_split(ann$text[layer_row])
+	index <- .symbol_index_in_text(layer, char, remap_symbol_occurrence(merge_map, layer_row, char, occurrence))
+	if (is.na(index)) return(FALSE)
+	while (index > 1L && layer[index - 1L] %in% anchor_chars) index <- index - 1L
+	index > 1L && any(stringr::str_detect(layer[seq_len(index - 1L)], "^[\\p{L}\\p{N}]$"))
 }
 
 .symbol_index_in_text <- function(graphemes, char, occurrence) {
@@ -2059,11 +2105,13 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			} else if (i %in% unmarked_seams && gap <= seam_i) {
 				join <- TRUE
 			} else if (isTRUE(pause_only) &&
-			    (!ann$is_main[i] ||
-			     !is_pause_only(ann$content[i]) ||
-			     !is_pause_only(ann$content[previous]))) {
+			    ((!ann$is_main[i] && .layer_is_plain(ann$align_chars[i], ann$align_mode[i])) ||
+			     (ann$is_main[i] && (!is_pause_only(ann$content[i]) ||
+			     !is_pause_only(ann$content[previous]))))) {
 				join <- FALSE
-			} else if (isTRUE(pause_only)) {
+			} else if (isTRUE(pause_only) && !ann$is_main[i]) {
+				join <- !any(ann$is_main & ann$startsec > ann$startsec[previous] + 0.02 & ann$startsec <= ann$startsec[i] + 0.02)
+			} else if (isTRUE(pause_only) && ann$is_main[i]) {
 				# pause runs join unless a NON-pause main starts in the gap
 				turn_break <- any(ann$is_main &
 				                  !vapply(ann$content, is_pause_only, logical(1)) &
@@ -5568,6 +5616,8 @@ tokenize_content <- function(text, whole = Inf, first_room = whole) {
 			       graphemes[word_start - 1L] != " ") {
 				word_start <- word_start - 1L
 			}
+			# the first word of a line keeps the line start: the fill stays in front of the mark (210_004 line 17)
+			if (word_start == prefix_width + 1L) next
 			word <- graphemes[word_start:word_end]
 			if (any(word %in% c(mark_chars, "[", "]"))) next
 			cluster_end <- at
@@ -5575,7 +5625,7 @@ tokenize_content <- function(text, whole = Inf, first_room = whole) {
 				cluster_end <- cluster_end + 1L
 			}
 			if (cluster_end >= n ||
-			    all(graphemes[(cluster_end + 1L):n] == " ")) next
+			    all(graphemes[(cluster_end + 1L):n] %in% c(" ", "="))) next
 			graphemes[word_start:(at - 1L)] <- c(
 				rep(" ", at - blank_start), word)
 			changed <- TRUE
@@ -9727,6 +9777,61 @@ apply_cluster_symbol_order <- function(ann, mm_matches, merge_map,
 	ann
 }
 
+# A mark beside a latch sign stands on the side of its role (user rule
+# 2026-12-26): what closes stands before "=", what opens behind it; a mark
+# that does both stands once, before it. A picture mark and a mark without
+# partner keep their typed place. Equal marks never change places, so a
+# cluster that holds a mark twice is left as typed.
+apply_latch_mark_sides <- function(ann, mm_matches, merge_map, mm_anchor_chars,
+                                   point_chars = character(0)) {
+	if (is.null(ann$text)) return(ann)
+	for (main_row in which(ann$is_main %in% TRUE)) {
+		graphemes <- helper_text_graphemes_split(ann$text[main_row])
+		is_mark <- graphemes %in% mm_anchor_chars
+		if (!any(is_mark) || !any(graphemes == "=")) next
+		cluster <- cumsum(!is_mark & graphemes != "=")
+		cluster[!(is_mark | graphemes == "=")] <- NA
+		reordered <- graphemes
+		for (id in unique(cluster[!is.na(cluster)])) {
+			at <- which(cluster %in% id)
+			latch <- at[graphemes[at] == "="]
+			marks <- at[graphemes[at] != "="]
+			if (length(latch) != 1L || length(marks) == 0L || anyDuplicated(graphemes[marks])) next
+			role <- vapply(marks, function(index) {
+				if (graphemes[index] %in% point_chars) return("keep")
+				.main_symbol_role(ann, mm_matches, merge_map, main_row, graphemes, index, mm_anchor_chars)
+			}, character(1))
+			left <- (marks < latch & role != "open") | (marks > latch & role %in% c("close", "both"))
+			# a row begins with its latch sign: the mark there is the lower half of a boundary set twice at the break
+			if (at[1L] == 1L) left <- marks < latch & role %in% c("keep", "none")
+			reordered[at] <- c(graphemes[marks[left]], "=", graphemes[marks[!left]])
+		}
+		if (nzchar(Sys.getenv("DBG")) && !identical(reordered, graphemes)) cat("ROW", main_row, "\n ", ann$text[main_row], "\n ", paste(reordered, collapse = ""), "\n")
+		if (!identical(reordered, graphemes)) ann$text[main_row] <- paste(reordered, collapse = "")
+	}
+	ann
+}
+
+# "close", "open", "both" or "none" (no partner), from the layer marks matched to this printed mark
+.main_symbol_role <- function(ann, mm_matches, merge_map, main_row, graphemes, at, anchor_chars = character(0)) {
+	g <- graphemes[at]
+	rendered_occurrence <- sum(graphemes[seq_len(at)] == g)
+	candidates <- mm_matches[mm_matches$main_row == main_row & mm_matches$char == g, , drop = FALSE]
+	# a folded mark is the close of one action and the open of the next
+	map_char <- if (is.null(merge_map) || is.null(merge_map[[main_row]])) NULL else merge_map[[main_row]][[g]]
+	if (sum(map_char %in% rendered_occurrence) > 1L) return("both")
+	opens <- FALSE
+	closes <- FALSE
+	for (k in seq_len(nrow(candidates))) {
+		mapped <- remap_symbol_occurrence(merge_map, main_row, g, candidates$main_occurrence[k])
+		if (is.na(mapped) || mapped != rendered_occurrence) next
+		if (.layer_symbol_opens(ann, merge_map, candidates$layer_row[k], g, candidates$layer_occurrence[k], anchor_chars)) opens <- TRUE else closes <- TRUE
+		# a mark inside a joined layer row ends the description before it as well
+		if (.layer_symbol_inner(ann, merge_map, candidates$layer_row[k], g, candidates$layer_occurrence[k], anchor_chars)) closes <- TRUE
+	}
+	if (opens && closes) "both" else if (opens) "open" else if (closes) "close" else "none"
+}
+
 # The layer rows a mark of a verbal row stands for: the matches whose
 # occurrence, folded as in the printed text, is this mark.
 .main_symbol_rows <- function(mm_matches, merge_map, main_row, graphemes, at) {
@@ -9784,6 +9889,7 @@ apply_cluster_symbol_order <- function(ann, mm_matches, merge_map,
 apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
                                   merge_map = NULL, preliminary = NULL,
                                   text_body_width = Inf) {
+	ann <- .probe_edge_blanks(ann, all_anchor_chars)
 	lead_first <- if (is.null(ann$lead_first)) rep(FALSE, nrow(ann)) else ann$lead_first
 	first_main <- .first_main_row(ann)
 	if (nrow(mm_matches) == 0) return(ann)
@@ -13363,4 +13469,152 @@ report_render_warnings <- function(result, transcript_name = "") {
 	extra[opens, first & !second] <- cost
 	extra[closes, second & !first] <- cost
 	extra
+}
+.PROBE <- new.env()
+# Probe (AL-CONT-LEAD): fill in front of a closing mark that was measured before a line break is given back.
+# The surplus is read from the finished print (fill dashes of the layer line in front of the mark) and the
+# engine runs once more with it.
+.align_and_render_once <- function(...) {
+	.PROBE$shrink <- NULL
+	res <- .align_and_render_once_0(...)
+	hints <- .probe_shrink_find(res)
+	if (is.null(hints)) return(res)
+	n_lines <- function(a) sum(lengths(a$rendered_lines))
+	taken <- NULL
+	for (h in seq_len(min(nrow(hints), 8L))) {
+		.PROBE$shrink <- rbind(taken, hints[h, , drop = FALSE])
+		again <- tryCatch(.align_and_render_once_0(...), error = function(e) NULL)
+		.PROBE$shrink <- NULL
+		if (nzchar(Sys.getenv("DBG7"))) { cat("TRY", unlist(hints[h, ]), "lines", n_lines(res), if (is.null(again)) NA else n_lines(again), "\n"); if (!is.null(again)) { l <- again$rendered_lines[[hints$row[h]]]; cat(grep("VOY\\. +[|]", l, value = TRUE), sep = "\n") } }
+		if (is.null(again) || n_lines(again) > n_lines(res)) next
+		rest <- .probe_shrink_find(again)
+		old <- .probe_shrink_find(res)
+		if (!is.null(rest) && sum(rest$n) >= sum(old$n)) next
+		if (nzchar(Sys.getenv('DBG7'))) print(hints[h, ])
+		taken <- rbind(taken, hints[h, , drop = FALSE])
+		res <- again
+	}
+	res
+}
+.probe_shrink_find <- function(res) {
+	marks <- unique(unlist(strsplit(res$align_chars[!is.na(res$align_chars)], "")))
+	marks <- setdiff(marks, "[")
+	ref_main <- attr(res, "ref_main")
+	if (length(marks) == 0L || is.null(ref_main)) return(NULL)
+	out <- list()
+	for (i in which(!(res$is_main %in% TRUE))) {
+		r <- ref_main[i]
+		if (is.na(r) || is.na(res$align_mode[i])) next
+		for (line in res$rendered_lines[[i]]) {
+			g <- helper_text_graphemes_split(line)
+			for (at in which(g %in% marks)) {
+				if (at < 3L || g[at - 1L] != "-") next
+				first <- at - 1L
+				while (first > 1L && g[first - 1L] == "-") first <- first - 1L
+				if (first <= 1L || !stringr::str_detect(g[first - 1L], "^[\\p{L}\\p{N}.,;?!)]$")) next
+				dashes <- at - first
+				hit <- NULL
+				for (k in seq_along(res$rendered_lines[[r]])) {
+					m <- helper_text_graphemes_split(res$rendered_lines[[r]][k])
+					if (length(m) < at || m[at] != g[at]) next
+					left <- at
+					while (left > 1L && m[left - 1L] %in% marks) left <- left - 1L
+					blanks <- 0L
+					while (left - blanks > 1L && m[left - blanks - 1L] == " ") blanks <- blanks + 1L
+					if (blanks < 2L || left - blanks <= 1L) next
+					before <- unlist(lapply(res$rendered_lines[[r]][seq_len(k - 1L)], helper_text_graphemes_split))
+					ws <- left - blanks - 1L; w0 <- ws; while (w0 > 1L && m[w0 - 1L] != " ") w0 <- w0 - 1L
+					hit <- rbind(hit, data.frame(row = r, char = m[left], word = paste(m[w0:ws], collapse = ""),
+						occurrence = sum(c(before, m[seq_len(left)]) == m[left]),
+						n = min(dashes, blanks - 1L), stringsAsFactors = FALSE))
+				}
+				if (nzchar(Sys.getenv("DBG8"))) cat("F", i, r, at, dashes, if (is.null(hit)) 0 else nrow(hit), "[", line, "]\n")
+				if (!is.null(hit)) out[[length(out) + 1L]] <- hit
+			}
+		}
+	}
+	if (length(out) == 0L) return(NULL)
+	out <- do.call(rbind, out)
+	out <- out[order(out$row, out$char, out$occurrence, out$n), , drop = FALSE]
+	out[!duplicated(out[c("row", "char", "word", "occurrence")]), , drop = FALSE]
+}
+.probe_shrink_apply <- function(ann, marks) {
+	hints <- .PROBE$shrink
+	if (is.null(hints)) return(ann)
+	for (h in seq_len(nrow(hints))) {
+		r <- hints$row[h]
+		if (r > nrow(ann) || is.na(ann$text[r])) next
+		pattern <- paste0(stringr::str_escape(hints$word[h]), " {2,}", stringr::str_escape(hints$char[h]))
+		found <- stringr::str_locate_all(ann$text[r], pattern)[[1]]
+		if (nrow(found) != 1L) next
+		blanks <- found[1, 2] - found[1, 1] - nchar(hints$word[h])
+		n <- min(hints$n[h], blanks - 1L)
+		if (n < 1L) next
+		stringr::str_sub(ann$text[r], found[1, 2] - n, found[1, 2] - 1L) <- ""
+	}
+	ann
+}
+# Probe (AL-RULES-BUILD f/g): a single mark in the middle of a layer row closes one description and opens
+# the next. Where its verbal mark stands at a line edge, the layer mark is written twice, so that the seam
+# logic ends the upper line and begins the lower one with it.
+.probe_seams_single <- function(ann, ann_base, mm, merge_map, preliminary, anchor_chars) {
+	out <- NULL
+	if (is.null(preliminary) || is.null(mm) || nrow(mm) == 0L) return(out)
+	marks <- setdiff(anchor_chars, "[")
+	cluster_chars <- c(anchor_chars, "=")
+	letter <- function(g) any(stringr::str_detect(g, "^[\\p{L}\\p{N}]$"))
+	for (m in seq_len(nrow(mm))) {
+		row <- mm$main_row[m]; char <- mm$char[m]; lr <- mm$layer_row[m]; k <- mm$layer_occurrence[m]
+		if (!(char %in% marks) || is.na(k) || !isTRUE(ann$is_main[row]) || !isTRUE(ann$wrap[row])) next
+		if (identical(ann$align_mode[lr], "point")) next
+		g <- helper_text_graphemes_split(ann_base$content[lr])
+		all_at <- which(g %in% anchor_chars)
+		here <- which(g == char)[k]
+		if (is.na(here)) next
+		p <- match(here, all_at)
+		if (p == 1L || p == length(all_at)) next
+		if (all_at[p - 1L] == here - 1L || all_at[p + 1L] == here + 1L) next
+		if (!letter(g[(all_at[p - 1L] + 1L):(here - 1L)]) || !letter(g[(here + 1L):(all_at[p + 1L] - 1L)])) next
+		if (sum(mm$layer_row == lr & mm$char == char & mm$layer_occurrence == k) != 1L) next
+		cache <- preliminary[[row]]
+		if (is.null(cache)) next
+		hit <- .seam_mark_hit(cache, merge_map, row, char, mm$main_occurrence[m])
+		if (nrow(hit) == 0) next
+		line <- helper_text_graphemes_split(cache$lines[hit$line[1]])
+		first_col <- hit$col[1]
+		while (first_col > 1L && line[first_col - 1L] %in% cluster_chars) first_col <- first_col - 1L
+		last_col <- hit$col[1]
+		while (last_col < length(line) && line[last_col + 1L] %in% cluster_chars) last_col <- last_col + 1L
+		pad <- nchar(ann$prefix_cont[row])
+		at_end <- hit$line[1] < length(cache$lines) && .cluster_ends_line(cache$lines[hit$line[1]], last_col)
+		ahead <- if (first_col - 1L > pad) line[(pad + 1L):(first_col - 1L)] else character(0)
+		at_start <- !at_end && hit$line[1] > 1L && all(stringr::str_detect(ahead, "^\\s$"))
+		if (!at_end && !at_start) next
+		out <- rbind(out, data.frame(layer_row = lr, char = char, k = k, stringsAsFactors = FALSE))
+	}
+	if (is.null(out)) return(out)
+	out <- out[!duplicated(out), , drop = FALSE]
+	out[order(out$layer_row, out$char, -out$k), , drop = FALSE]
+}
+.probe_seam_double <- function(ann, mm, lr, char, k) {
+	mine <- which(mm$layer_row == lr & mm$char == char & mm$layer_occurrence == k)
+	if (length(mine) != 1L) return(list(ann = ann, mm = mm))
+	for (field in intersect(c("content", "text"), names(ann))) {
+		f <- helper_text_graphemes_split(ann[[field]][lr])
+		here <- which(f == char)[k]
+		if (!is.na(here)) ann[[field]][lr] <- paste(append(f, char, after = here), collapse = "")
+	}
+	later <- mm$layer_row == lr & mm$char == char & mm$layer_occurrence > k
+	mm$layer_occurrence[later] <- mm$layer_occurrence[later] + 1L
+	copy <- mm[mine, , drop = FALSE]
+	copy$layer_occurrence <- k + 1L
+	list(ann = ann, mm = rbind(mm, copy))
+}
+# Probe: a mark that starts a line needs no blank behind it (user 14.08.2026); taken out before the spans are
+# measured, so that the fill for the descriptions is counted without it.
+.probe_edge_blanks <- function(ann, marks) {
+	cls <- paste0("[", paste(stringr::str_escape(c(setdiff(marks, "["), "=")), collapse = ""), "]")
+	main <- which(ann$is_main %in% TRUE & !is.na(ann$text))
+	ann$text[main] <- stringr::str_replace_all(ann$text[main], paste0("(", HARD_BREAK_CHAR, cls, "+) (?=[^\\s])"), "\\1")
+	ann
 }
