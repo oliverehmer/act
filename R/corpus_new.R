@@ -19,7 +19,7 @@
 #' @param name Character string; name of the corpus to be created.
 #' @param importFiles Logical; if \code{TRUE} annotation files will be imported immediately when the function is called, if \code{FALSE} corpus object will be created without importing the annotation files.
 #' @param skipDoubleFiles Logical; if \code{TRUE} transcripts with the same names will be skipped (only one of them will be added), if \code{FALSE} transcripts will be renamed to make the names unique.
-#' @param skipDoubleFilesDatePattern Character string; regular expression matching a date (optionally followed by a version letter) in the file name. When set and \code{skipDoubleFiles = "warn_keep_newest"}, the newest of several same-named files is chosen by this date in the file name instead of by the file modification time. Leave empty (default) to keep the modification-time behaviour.
+#' @param skipDoubleFilesDatePattern Character string; regular expression matching a date (optionally followed by a version letter) in the file name. When set and \code{skipDoubleFiles = "warn_keep_newest"}, the newest of several same-named files is chosen by this date in the file name instead of by the file modification time. Leave empty (default) to keep the modification-time behavior.
 #' @param createNormalization Logical; if \code{TRUE} the normalized content will be created.
 #' @param createFulltext Logical; if \code{TRUE} full text will be created.
 #' @param assignMedia Logical; if \code{TRUE} the folder(s) specified in \code{@paths.media.files} of your corpus object will be scanned for media.

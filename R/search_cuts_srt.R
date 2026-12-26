@@ -10,7 +10,7 @@
 #' @param s Search object.
 #' @param cutSpanBeforesec Double; Start the cut some seconds before the hit to include some context; the default NULL will take the value as set in @cuts.span.beforesec of the search object.
 #' @param cutSpanAftersec Double; End the cut some seconds before the hit to include some context; the default NULL will take the value as set in @cuts.span.beforesec of the search object.
-#' @param folderOutput Character string; path to an existing folder for file export. If \code{NULL} (default), no files will be written to disk; the srt subtitles are inserted only into \code{s@results}. If set, .srt files will be written to disk in addition.
+#' @param folderOutput Character string; path to an existing folder for file export. If \code{NULL} (default), no files will be written to disk; the .srt subtitles are inserted only into \code{s@results}. If set, .srt files will be written to disk in addition.
 #' @param speakerShow Logical; if \code{TRUE} name of speaker will be shown before the content of the annotation.
 #' @param speakerWidth Integer; width of speaker abbreviation, -1 for full name without shortening.
 #' @param speakerEnding Character string; string that is added at the end of the speaker name.

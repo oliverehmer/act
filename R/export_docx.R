@@ -3,7 +3,7 @@
 #' Writes a print transcript as a Word file. Everything about its look comes
 #' from a transcript profile (parameter \code{style}): mode (gat or score),
 #' width, line numbers, speaker acronyms, tier and character styles, the Word
-#' template and the advanced engine settings. Profiles are JSON files; the
+#' template and the advanced engine settings. Profiles are .json files; the
 #' ones shipped with act are listed by \code{helper_style_list()}, and
 #' \code{helper_style_read()} reads one for inspection or modification.
 #'

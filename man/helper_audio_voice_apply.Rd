@@ -7,9 +7,9 @@
 helper_audio_voice_apply(input, output, voice, work = NULL)
 }
 \arguments{
-\item{input}{Character; path of a sound file (WAV).}
+\item{input}{Character; path of a sound file (.wav).}
 
-\item{output}{Character; path of the WAV to write. An existing file is not
+\item{output}{Character; path of the .wav to write. An existing file is not
 replaced.}
 
 \item{voice}{List; the specification.}
@@ -24,7 +24,7 @@ error of class \code{act_voice_tool_missing}.
 }
 \description{
 Applies the steps of a voice specification (see
-\link{helper_audio_voice_check}) to a sound file and writes a WAV (16 bit)
+\link{helper_audio_voice_check}) to a sound file and writes a .wav (16 bit)
 with exactly the same number of samples and the same sample rate as the
 input. Every method keeps the number of channels. Wandering methods
 draw their random curves anew in every run; they are not written anywhere.

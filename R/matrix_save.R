@@ -1,7 +1,7 @@
 #' Save replacement matrix
 #'
 #' @param replacementMatrix Data frame; replacement matrix.
-#' @param path Character string; path where the matrix will be saved. A path ending in \code{.xlsx} is written as an Excel file, any other as csv (separator \code{;}).
+#' @param path Character string; path where the matrix will be saved. A path ending in \code{.xlsx} is written as an Excel file, any other as .csv (separator \code{;}).
 #' @param encoding Character string; encoding of the file.
 #'
 #' @return nothing

@@ -7,7 +7,7 @@
 helper_audio_voice_probe(path)
 }
 \arguments{
-\item{path}{Character; path of a sound file (WAV).}
+\item{path}{Character; path of a sound file (.wav).}
 }
 \value{
 List with \code{rate} (Hz), \code{samples} (per channel) and

@@ -7,9 +7,9 @@
 helper_audio_voice_apply_unchecked(input, output, steps, work)
 }
 \arguments{
-\item{input}{Character; path of a WAV (16 bit).}
+\item{input}{Character; path of a .wav (16 bit).}
 
-\item{output}{Character; path of the WAV to write. An existing file is not
+\item{output}{Character; path of the .wav to write. An existing file is not
 replaced.}
 
 \item{steps}{List of steps as in \link{helper_audio_voice_check}.}

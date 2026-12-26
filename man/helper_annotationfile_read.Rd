@@ -21,7 +21,7 @@ If \code{NULL}, no header check is performed.}
 
 \item{fileType}{Character string; one of \code{"textgrid"},
 \code{"eaf"}, \code{"exb"}, \code{"srt"}, or \code{NULL}. Controls
-XML declaration detection for EAF/EXB files even when line 1 does
+XML declaration detection for .eaf/.exb files even when line 1 does
 not start with \code{"<?xml"}.}
 
 \item{verbose}{Logical; if \code{TRUE} (default) warnings are emitted
@@ -52,7 +52,7 @@ applicable.}
 \description{
 High-level reader that combines encoding detection with decoding,
 UTF-8 BOM stripping, optional XML declaration check
-(for EAF/EXB files), and optional header verification (e.g. TextGrid).
+(for .eaf/.exb files), and optional header verification (e.g. .TextGrid).
 }
 \details{
 The function reads the file with the detected encoding, removes a
