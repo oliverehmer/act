@@ -9,7 +9,7 @@
 #' @param s Search object.
 #' @param destTier Character string; name of the tier to which the hit should be copied (if no copying is intended set to NA).
 #' @param destTierAddMissing Logical; if \code{TRUE} the destination tier will be added if missing in the transcript object, if \code{FALSE} an error will be raised if the destination tier is missing.
-#' @param contentFromColname Character string; names of the search results column from which the content of the new annotation shall be copied. Chose for example "resultID", “hit” or “content” or the name of any column that you have added to the results data frame. 
+#' @param contentFromColname Character string; names of the search results column from which the content of the new annotation shall be copied. Chose for example "resultID", "hit" or "content" or the name of any column that you have added to the results data frame. 
 #' @param interruptOverlap Integer; How to proceed in case of overlapping search results: TRUE=insertion will be interrupted, FALSE=overlapping annotations will be merged.
 #' @param filterTranscriptNames Vector of character strings; names of the transcripts to be included from search results. 
 #' @param filterTierNames Character string; names of the tiers to be included form search results.

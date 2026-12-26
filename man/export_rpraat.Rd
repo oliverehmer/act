@@ -30,7 +30,7 @@ Advice: In most situations it is more convenient to use \code{act::corpus_export
 This function is to create compatibility with the \code{rPraat} package.
 It converts an act transcript to a rPraat TextGrid object.
 
-Credits: Thanks to Tomáš Bořil, the author of the rPraat package, for commenting on the exchange functions.
+Credits: Thanks to Tomas Boril, the author of the rPraat package, for commenting on the exchange functions.
 }
 \examples{
 library(act)

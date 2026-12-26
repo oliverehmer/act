@@ -2766,7 +2766,7 @@ apply_indent_alignment <- function(ann, report, anchor_chars,
 # and the group main row (NA for rows before the first main).
 
 # A continuation whose closing mark is the ONLY thing left on the line
-# reads badly ("◊" alone). The mark gets a short fill in front of it and
+# reads badly ("<U+25CA>" alone). The mark gets a short fill in front of it and
 # the verbal line - plus everything else pointing at it - is indented by
 # the same amount, so the alignment holds (user rule 2026-08-14).
 .pad_lone_symbol_lines <- function(ann, anchor_chars, fill_width, text_body_width = Inf) {
@@ -2792,7 +2792,7 @@ apply_indent_alignment <- function(ann, report, anchor_chars,
 			body <- substr(lines_row[line_index], pad + 1L,
 			               nchar(lines_row[line_index]))
 			body_g <- helper_text_graphemes_split(body)
-			# a line holding nothing but marks (one or several, e.g. "†♦")
+			# a line holding nothing but marks (one or several, e.g. "<U+2020><U+2666>")
 			if (length(body_g) == 0L || length(body_g) > 3L ||
 			    !all(body_g %in% anchor_chars)) next
 			# behind the rest of a description the mark closes what stands right
@@ -5470,7 +5470,7 @@ tokenize_content <- function(text, whole = Inf, first_room = whole) {
 			next
 		}
 		# Break points inside a word: the GAT latching "=" and the
-		# underscore of compound forms ("seguí_seGUÍ"). Both stay with the
+		# underscore of compound forms ("segui_seGUI"). Both stay with the
 		# left part, so no space appears at the break (user rule 2026-08-14).
 		cuts <- which(token$graphemes %in% c("=", "_"))
 		cuts <- cuts[cuts < length(token$graphemes)]
@@ -5494,9 +5494,9 @@ tokenize_content <- function(text, whole = Inf, first_room = whole) {
 # same line denote one latch and collapse to a single "=" ("==" -> "=",
 # "=#=" -> "#="). Across a line break both are kept.
 # A space between a mark and the word behind it is only needed when the
-# mark hangs on the PREVIOUS word ("hI◊ce| fue"). Where the mark itself
+# mark hangs on the PREVIOUS word ("hI<U+25CA>ce| fue"). Where the mark itself
 # starts a word - because a space or the line start precedes it - the
-# space behind it is dropped: "| |fue", "◊TAC,#" (user rule 2026-08-14).
+# space behind it is dropped: "| |fue", "<U+25CA>TAC,#" (user rule 2026-08-14).
 .drop_space_after_leading_mark <- function(lines, anchor_chars, prefix_width) {
 	for (k in seq_along(lines)) {
 		graphemes <- helper_text_graphemes_split(lines[k])

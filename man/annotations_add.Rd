@@ -45,8 +45,8 @@ The function always checks for overlapping annotations in the specified tier:
 
 \strong{When \code{overwrite = FALSE} (default):}
 \itemize{
-\item If overlap exists → Error with \code{stop()}
-\item If no overlap → Insert new annotation
+\item If overlap exists -> Error with \code{stop()}
+\item If no overlap -> Insert new annotation
 }
 
 \strong{When \code{overwrite = TRUE}:}

@@ -21,8 +21,8 @@
 #' The function always checks for overlapping annotations in the specified tier:
 #' 
 #' **When \code{overwrite = FALSE} (default):**
-#' - If overlap exists → Error with \code{stop()}
-#' - If no overlap → Insert new annotation
+#' - If overlap exists -> Error with \code{stop()}
+#' - If no overlap -> Insert new annotation
 #' 
 #' **When \code{overwrite = TRUE}:**
 #' - Existing overlapping annotations are trimmed/split:

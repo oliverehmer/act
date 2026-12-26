@@ -42,7 +42,7 @@ transcripts_merge <- function (destinationTranscript,
 		#identifierTier <- "update"
 		#identifierPattern <- ".+"
 		#eraseCompletely <- TRUE
-		#pathOverview <- "/Users/oliverehmer/Library/CloudStorage/OneDrive-Persönlich/Corpus/corpus_work/update/out_destination_updated/tier_comparison_update_destination.xlsx"
+		#pathOverview <- "/Users/oliverehmer/Library/CloudStorage/OneDrive-Perso\u0308nlich/Corpus/corpus_work/update/out_destination_updated/tier_comparison_update_destination.xlsx"
 
 	
 	#x<-corpus

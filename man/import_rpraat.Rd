@@ -25,7 +25,7 @@ Please note:
 \item TextGrids and contained tiers may start and end at different times. These times do not need to match each other. The act package does not support start and end times of TextGrids and tiers and will. The default start of a TextGrid will be 0 seconds or the lowest value in case that annotations start below 0 seconds.
 }
 
-Credits: Thanks to Tomáš Bořil, the author of the rPraat package, for commenting on the exchange functions.
+Credits: Thanks to Tomas Boril, the author of the rPraat package, for commenting on the exchange functions.
 }
 \examples{
 library(act)
