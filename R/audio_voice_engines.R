@@ -33,6 +33,7 @@
 
 	pin <- sprintf("aresample=%d,apad=whole_len=%d,atrim=end_sample=%d", rate, info$samples, info$samples)
 	.audio_voice_ffmpeg(c("-i", raw, "-af", pin, "-ar", as.character(rate), "-c:a", "pcm_s16le"), output)
+	unlink(raw)
 	invisible(output)
 }
 
@@ -86,7 +87,7 @@
 	major <- suppressWarnings(as.integer(stringr::str_match(version, "Praat ([0-9]+)")[, 2]))
 	script_path <- system.file("praat", script, package = "act", mustWork = TRUE)
 	result <- processx::run(praat,
-		c(if (isTRUE(major >= 7)) "--FULL-TRUST", "--run", script_path, input, output, vapply(values, format, character(1))),
+		c(if (isTRUE(major >= 7)) "--FULL-TRUST", "--run", script_path, input, output, .audio_voice_praat_values(values)),
 		error_on_status = FALSE)
 	if (!identical(as.integer(result$status), 0L) || !file.exists(output)) {
 		message <- stringr::str_trim(paste(result$stderr, result$stdout))
@@ -94,6 +95,11 @@
 		cli::cli_abort(c("Praat could not disguise the sound.", "x" = "{message}"))
 	}
 	invisible(output)
+}
+
+# not format(): it follows options(OutDec) and options(digits), Praat reads a point
+.audio_voice_praat_values <- function(values) {
+	vapply(values, function(value) sprintf("%.7g", value), character(1))
 }
 
 # ===== WANDERING VALUES =====
@@ -123,7 +129,9 @@
 	versions <- vapply(seq_along(factors), function(k) {
 		file <- file.path(work, sprintf("timbre%d.wav", k))
 		.audio_voice_praat_run("voice_disguise_factor.praat", input, file, c(factors[k], pitch, 1))
-		.audio_voice_to_pcm(file, rate, work)
+		raw <- .audio_voice_to_pcm(file, rate, work)
+		unlink(file)
+		raw
 	}, character(1))
 	n <- min(file.size(versions)) %/% (2 * channels)
 	plan <- .audio_voice_random(seed, function() .audio_voice_wander_plan(n, length(factors), rate))
@@ -238,6 +246,7 @@
 	result <- processx::run(.audio_voice_rubberband_path(),
 		c("-q", "-3", "-F", "-f", sprintf("%.10f", pitch * rate / between), "-D", sprintf("%.6f", samples / rate), shifted, output),
 		error_on_status = FALSE)
+	unlink(shifted)
 	if (!identical(as.integer(result$status), 0L) || !file.exists(output)) {
 		message <- stringr::str_trim(result$stderr)
 		cli::cli_abort(c("Rubber Band could not disguise the sound.", "x" = "{message}"))
@@ -258,6 +267,9 @@
 	scaled <- tempfile("pcm", tmpdir = work, fileext = ".raw")
 	on.exit(unlink(c(unscaled, scaled)), add = TRUE)
 	power <- .audio_voice_mcadams_pass(source_raw, unscaled, alpha, channels)
+	if (power$failed > 0) {
+		cli::cli_alert_warning("McAdams: {power$failed} of {power$frames} frames could not be transformed and are silent.")
+	}
 	# the loudness of the whole channel is restored, so it is known only after a first pass
 	gain <- sqrt((power$input / samples) / pmax(power$output / samples, 1e-12))
 	.audio_voice_scale_pcm(unscaled, scaled, gain)
@@ -275,6 +287,8 @@
 	block <- .audio_voice_block()
 	power_input <- numeric(channels)
 	power_output <- numeric(channels)
+	tried <- 0
+	failed <- 0
 	x <- matrix(0, channels, 0)
 	out <- matrix(0, channels, 0)
 	repeat {
@@ -285,8 +299,11 @@
 		out <- cbind(out, matrix(0, channels, ncol(chunk)))
 		frames <- if (ncol(x) >= frame) (ncol(x) - frame) %/% hop + 1 else 0
 		for (channel in seq_len(channels)) {
-			out[channel, ] <- .audio_voice_mcadams(x[channel, ], out[channel, ], (seq_len(frames) - 1) * hop + 1, alpha)
+			result <- .audio_voice_mcadams(x[channel, ], out[channel, ], (seq_len(frames) - 1) * hop + 1, alpha)
+			failed <- failed + attr(result, "failed")
+			out[channel, ] <- result
 		}
+		tried <- tried + frames * channels
 		# what no later frame can reach is finished; the rest is carried over
 		done <- if (last) ncol(x) else frames * hop
 		finished <- out[, seq_len(done), drop = FALSE]
@@ -297,7 +314,7 @@
 		x <- x[, keep, drop = FALSE]
 		out <- out[, keep, drop = FALSE]
 	}
-	list(input = power_input, output = power_output)
+	list(input = power_input, output = power_output, frames = tried, failed = failed)
 }
 
 .audio_voice_scale_pcm <- function(unscaled, scaled, gain) {
@@ -320,10 +337,13 @@
 
 # McAdams transformation: per frame the angles of the LPC poles are raised to the
 # power alpha (the formants move non-linearly), the residual drives the new filter.
-# The frames starting at `starts` are added to `out`
+# The frames starting at `starts` are added to `out`. A frame that cannot be
+# transformed adds nothing (the voice as recorded must not pass); the number of
+# these frames is the attribute "failed" of the result
 .audio_voice_mcadams <- function(x, out, starts, alpha = 0.8, rate = 16000, order = 20, win_s = 0.02) {
 	n <- round(win_s * rate)
 	w <- sin(pi * (seq_len(n) - 0.5) / n)
+	failed <- 0L
 	for (s in starts) {
 		fr <- x[s:(s + n - 1)] * w
 		if (sum(fr^2) < 1e-8) next
@@ -331,7 +351,7 @@
 		a <- tryCatch(c(1, -solve(stats::toeplitz(r[1:order]) + diag(1e-9 * r[1], order), r[2:(order + 1)])),
 			error = function(e) NULL)
 		if (is.null(a)) {
-			out[s:(s + n - 1)] <- out[s:(s + n - 1)] + fr * w
+			failed <- failed + 1L
 			next
 		}
 		res <- as.numeric(stats::filter(c(rep(0, order), fr), a, method = "convolution", sides = 1))[-seq_len(order)]
@@ -340,8 +360,12 @@
 		ang <- Arg(z[up])
 		a_new <- .audio_voice_poly_from_roots(c(Mod(z[up]) * exp(1i * ang^alpha), Mod(z[up]) * exp(-1i * ang^alpha), z[abs(Im(z)) <= 1e-8]))
 		y <- as.numeric(stats::filter(res, -a_new[-1], method = "recursive"))
-		if (any(!is.finite(y))) y <- fr
+		if (any(!is.finite(y))) {
+			failed <- failed + 1L
+			next
+		}
 		out[s:(s + n - 1)] <- out[s:(s + n - 1)] + y * w
 	}
+	attr(out, "failed") <- failed
 	out
 }
