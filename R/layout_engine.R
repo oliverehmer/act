@@ -176,6 +176,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		ann$align_chars[!is.na(ann$align_chars) & point_rows],
 		function(x) strsplit(x, "")[[1]])))
 
+	ann <- .typed_blanks_set(ann, mm_anchor_chars)
+
 	if (identical(layout_mode, "mondada")) {
 		ann <- concatenate_mondada_rows(ann, mm_anchor_chars,
 		                                layer_seam = time_tolerance)
@@ -2095,6 +2097,7 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	} else {
 		integer(0)
 	}
+	pause_row <- if (isTRUE(pause_only)) rep(FALSE, nrow(ann)) else .mondada_turn_pause_rows(ann, anchor_char_set)
 	for (i in seq_len(nrow(ann))) {
 		tier <- ann$tierName[i]
 		previous <- last_of_tier[[tier]]
@@ -2104,7 +2107,13 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 		    !is.na(ann$content[previous])) {
 			gap <- ann$startsec[i] - ann$endsec[previous]
 			seam_i <- if (ann$is_main[i]) seam_tolerance else layer_seam
-			if (ann$is_main[i] && !is.null(ann$number_lines) &&
+			if (pause_row[i] || pause_row[previous]) {
+				# the pause between two speakers stands on a row of its own; pauses of one such run stay together
+				join <- pause_row[i] && pause_row[previous] && gap <= seam_i
+			} else if (!ann$is_main[i] && any(pause_row & ann$startsec >= ann$endsec[previous] - layer_seam & ann$startsec <= ann$startsec[i] + layer_seam)) {
+				# a layer row does not run on across the row of such a pause: its two parts stand under two rows
+				join <- FALSE
+			} else if (ann$is_main[i] && !is.null(ann$number_lines) &&
 			    !identical(isTRUE(ann$number_lines[i]),
 			               isTRUE(ann$number_lines[previous]))) {
 				# the line that begins the numbering starts a row of its own
@@ -2151,9 +2160,13 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			} else if (gap <= seam_i) {
 				join <- TRUE
 			} else if (ann$is_main[i]) {
-				turn_break <- any(ann$is_main & ann$tierName != tier &
-				                  ann$startsec > ann$endsec[previous] &
-				                  ann$startsec < ann$startsec[i])
+				# Another speaker who begins in the gap ends the row, and so does one who goes on talking through it: a
+				# back-channel '[si;]' inside the other's turn was joined with the own next turn, and the other's second line
+				# stood nine lines below its first (1201_007; lines follow time as in Mondada 2018, extract 3).
+				other <- ann$is_main & ann$tierName != tier
+				turn_break <- any(other & ann$startsec > ann$endsec[previous] & ann$startsec < ann$startsec[i]) ||
+					any(other & ann$startsec <= ann$endsec[previous] & ann$endsec > ann$endsec[previous] + min(layer_seam, 0.2) &
+					    ann$startsec < ann$startsec[i] & ann$endsec <= ann$startsec[i] + min(layer_seam, 0.2) & !vapply(ann$content, is_pause_only, logical(1)))
 				# An annotation that opens with an overlap bracket answers the talk
 				# it falls into. Where that talk belongs to a turn YOUNGER than the
 				# own one - the other fell into the turn, now the turn overlaps the
@@ -2199,8 +2212,12 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			left_pause <- length(previous_g) > 0 &&
 				previous_g[length(previous_g)] == ")"
 			right_pause <- length(next_g) > 0 && next_g[1] == "("
+			# talk that ends in a closing mark is no pause side: the pause behind it takes a blank ('EN:,+' + '(7.6)' ->
+			# 'EN:,+ (7.6)', user 26.12.2026); only marks, or a pause before the mark, glue as before
+			left_rest <- previous_g[seq_len(max(c(0L, which(!(previous_g %in% glue_chars)))))]
+			left_talk <- ann$is_main[i] && length(left_rest) > 0L && left_rest[length(left_rest)] != ")"
 			pause_glue <- (left_pause && right_glue) ||
-				(left_glue && right_pause)
+				(left_glue && right_pause && !left_talk)
 			layer_gap_join <- !ann$is_main[i] && gap > layer_seam
 			separator <- if (((left_glue && right_glue) || pause_glue) &&
 			                 !layer_gap_join) "" else " "
@@ -2308,6 +2325,7 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			}
 		}
 	}
+	ann$turn_pause <- pause_row
 	fragment_rows <- fragment_rows[keep]
 	ann <- ann[keep, , drop = FALSE]
 	fragment_rows <- .collapse_latch_around_marks(ann, fragment_rows,
@@ -5183,6 +5201,8 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 	for (p in seq_len(nrow(plan))) {
 		r <- plan$row[p]
 		if (!isTRUE(result$is_main[r])) next
+		# after the pause between two speakers the next line names its speaker ('3 (0.3)+' / '4 CUS' in Mondada 2018)
+		if (isTRUE(result$turn_pause[r])) { last <- ""; next }
 		line <- plan$line[p]
 		pad <- nchar(result$prefix_cont[r])
 		if (is.na(line) || !.main_lines_have_talk(line, pad, mm_chars)) next
@@ -5567,6 +5587,9 @@ tokenize_content <- function(text, whole = Inf, first_room = whole) {
 			following <- graphemes[idx + 2L]
 			if (stringr::str_detect(following, "^\\s$") ||
 			    following %in% anchor_chars) next
+			# a blank between a mark and a pause is typed or set by the print (talk, closing mark, pause: 'comparTIR;+ (-)')
+			# and stays: the fill in front of the closing mark made the mark look like the start of a word
+			if (identical(following, "(")) next
 			starts_word <- idx <= prefix_width + 1L ||
 				stringr::str_detect(graphemes[idx - 1L], "^\\s$")
 			if (starts_word) drop <- c(drop, idx + 1L)
@@ -13684,4 +13707,80 @@ report_render_warnings <- function(result, transcript_name = "") {
 	skip <- .PROBE$wrapped_skip
 	found <- found[!paste(found$row, found$char, found$n) %in% paste(skip$row, skip$char, skip$n), , drop = FALSE]
 	if (nrow(found) == 0L) NULL else found
+}
+
+# ===== BLANKS AFTER AN INTONATION SIGN =====
+# The print sets the blank that belongs between an intonation sign and a pause, and between an intonation
+# sign and a mark, also where the file has none ('su::,(-)' prints 'su::, (-)', 'POST;+(.)' prints
+# 'POST;+ (.)'): a typed text without it read as one word (user 26.12.2026, after the examples of the
+# conventions of Mondada). A mark gets the blank only where a word follows it: at the end of a word it closes and hangs
+# on that word ('quoi.*' in Mondada 2018). Pauses that a mark separates stay as typed.
+.typed_blanks_set <- function(ann, marks) {
+	main <- which(ann$is_main %in% TRUE & !is.na(ann$content))
+	if (length(main) == 0L) return(ann)
+	pause <- "\\((?:\\.|-{1,3}|[0-9]+(?:[.,][0-9]+)?)\\)"
+	marks <- setdiff(marks, c("[", "]", "=", " "))
+	after <- if (length(marks) > 0L) paste0(pause, "|[", paste(stringr::str_escape(marks), collapse = ""), "]+[\\p{L}\\p{N}]") else pause
+	ann$content[main] <- stringr::str_replace_all(ann$content[main], paste0("(?<=[,;.?])(?=", after, ")"), " ")
+	# ... and in front of the pause that ends an annotation, behind the talk and what hangs on it: 'su POST;+(.)' prints
+	# 'su POST;+ (.)', '[en historias;](.)' prints '[en historias;] (.)' (user 26.12.2026)
+	tail <- if (length(marks) > 0L) paste0("(?:", pause, "|[", paste(stringr::str_escape(marks), collapse = ""), "]|\\s)*$") else paste0("(?:", pause, "|\\s)*$")
+	ann$content[main] <- stringr::str_replace(ann$content[main], paste0("(?<=[\\p{L}\\p{N}][^\\s\\p{L}\\p{N}()]{0,6})(?=", pause, tail, ")"), " ")
+	ann
+}
+
+# ===== MONDADA: THE PAUSE BETWEEN TWO SPEAKERS =====
+# A pause after which ANOTHER speaker talks belongs to neither turn: it stands on a numbered row of its own, without
+# a speaker ('2 (0.8)' in Mondada 2021, '3 (0.3)+' in Mondada 2018; user 26.12.2026, mockup
+# mondada_pause_between_speakers_v1 B). A pause inside a turn stays in its line.
+.mondada_turn_pause_rows <- function(ann, marks) {
+	pause <- ann$is_main %in% TRUE & !is.na(ann$content) & vapply(ann$content, .is_pause_only_content, logical(1), marks)
+	talk <- which(ann$is_main %in% TRUE & !is.na(ann$content) & !pause)
+	out <- rep(FALSE, nrow(ann))
+	for (i in which(pause)) {
+		nxt <- talk[ann$startsec[talk] >= ann$startsec[i] - 0.02]
+		prv <- talk[ann$startsec[talk] < ann$startsec[i] - 0.02]
+		if (length(nxt) == 0L || length(prv) == 0L) next
+		nxt <- nxt[which.min(ann$startsec[nxt])]
+		prv <- prv[which.max(ann$endsec[prv])]
+		# the same speaker goes on: the pause is a row of its own only after a finished unit ('.', ';', '?' before it,
+		# marks and brackets aside); a pause in the middle of an utterance stays in its line (user 26.12.2026)
+		closed <- stringr::str_detect(ann$content[prv], "[.;?][^\\p{L}\\p{N}]*$") && !stringr::str_detect(ann$content[prv], "\\)[^\\p{L}\\p{N}]*$")
+		out[i] <- ann$tierName[nxt] != ann$tierName[prv] || closed
+	}
+	out
+}
+
+# The same pause typed at the end of an annotation ('su POST;+(.)') leaves its annotation and becomes a row.
+.mondada_turn_pause_split <- function(ann, marks) {
+	if (is.null(ann$sigle) || is.null(ann$sigle_start) || is.null(ann$pause_only)) return(ann)
+	pause <- "\\((?:\\.|-{1,3}|[0-9]+(?:[.,][0-9]+)?)\\)"
+	mark <- setdiff(marks, c("[", "]", "=", " "))
+	tail_rx <- paste0("^(.*[^\\s(])\\s*(", pause, "(?:", if (length(mark) > 0L) paste0("[", paste(stringr::str_escape(mark), collapse = ""), "]|") else "", pause, ")*)\\s*$")
+	is_pause <- vapply(ann$content, function(z) !is.na(z) && .is_pause_only_content(z, marks), logical(1))
+	talk <- which(ann$is_main %in% TRUE & !is.na(ann$content) & !is_pause)
+	parts <- list()
+	for (i in seq_len(nrow(ann))) {
+		parts[[length(parts) + 1L]] <- ann[i, , drop = FALSE]
+		if (!(i %in% talk)) next
+		m <- stringr::str_match(ann$content[i], tail_rx)
+		if (is.na(m[1, 1])) next
+		nxt <- setdiff(talk[ann$startsec[talk] >= ann$endsec[i] - 0.02], i)
+		if (length(nxt) == 0L) next
+		nxt <- nxt[which.min(ann$startsec[nxt])]
+		if (ann$tierName[nxt] == ann$tierName[i]) next
+		seconds <- sum(suppressWarnings(as.numeric(stringr::str_replace(stringr::str_extract_all(m[1, 3], "[0-9]+(?:[.,][0-9]+)?")[[1]], ",", "."))), na.rm = TRUE)
+		length_i <- ann$endsec[i] - ann$startsec[i]
+		cut <- ann$endsec[i] - min(max(seconds, 0.1), length_i / 2)
+		head <- ann[i, , drop = FALSE]; tail <- head
+		head$content <- m[1, 2]; head$endsec <- cut
+		tail$content <- m[1, 3]; tail$startsec <- cut; tail$pause_only <- TRUE
+		tail$prefix_first <- stringr::str_pad(substr(tail$prefix_first, 1L, tail$sigle_start - 1L), nchar(tail$prefix_first), side = "right")
+		tail$sigle <- ""
+		parts[[length(parts)]] <- head
+		parts[[length(parts) + 1L]] <- tail
+	}
+	out <- do.call(rbind, parts)
+	rownames(out) <- NULL
+	out
 }
