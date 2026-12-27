@@ -12543,8 +12543,9 @@ build_alignment_report <- function(result, plan, transcript_name,
 # Where the insert rows of the caller stand (rows to place between the blocks, e.g. a table the caller draws
 # itself). A block is a printed verbal line with the lines below it (score layout) or a verbal annotation with
 # its lines (one line per annotation). "time": after the block that holds the time; a time in a pause or between
-# two blocks: the block before; before the first talk: the first block. "end": after the last line. The plan is
-# not changed. A row without a place says why.
+# two blocks: the block before; before the first talk: the first block. "end": after the last line; "start":
+# before the first line (after_plan 0; the title of a file stays before it). The plan is not changed. A row without
+# a place says why. Rows of the same place keep the order of insert_rows.
 .layout_inserts <- function(plan, result, insert_rows, layout_mode, table_marks = NULL) {
 	if (!is.data.frame(insert_rows) || !all(c("id", "anchor") %in% names(insert_rows))) {
 		cli::cli_abort("{.arg insertRows} must be a data.frame with the columns {.field id} and {.field anchor}.")
@@ -12592,6 +12593,11 @@ build_alignment_report <- function(result, plan, transcript_name,
 	for (k in seq_len(count)) {
 		if (identical(anchor[k], "end")) {
 			out$after_plan[k] <- last_line
+			out$placed[k] <- TRUE
+			next
+		}
+		if (identical(anchor[k], "start")) {
+			out$after_plan[k] <- 0L
 			out$placed[k] <- TRUE
 			next
 		}
@@ -12661,6 +12667,12 @@ build_alignment_report <- function(result, plan, transcript_name,
 	lines <- character(0)
 	previous_main_row <- NA_integer_
 	emitted_any <- FALSE
+	# the insert rows before the first line: their texts, then a blank line (a blank line alone when they have none)
+	first <- if (is.null(inserts)) integer(0) else which(inserts$placed & inserts$after_plan == 0L)
+	if (length(first) > 0L) {
+		texts <- inserts$text[first]
+		lines <- c(lines, texts[!is.na(texts) & nzchar(texts)], "")
+	}
 	for (p in seq_len(nrow(plan))) {
 		row_p <- plan$row[p]
 		if (mondada) {
@@ -12711,7 +12723,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 #' @param insertArrowTierName Character string; tier name of the annotation to mark.
 #' @param style Transcript profile: the name of a profile, the path of a profile file or a profile read with \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.
 #' @param symbolOrder Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them. They are printed with the closing ones first, then the others in this order and the characters of point tiers last; characters not named keep the order they were typed in. The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.
-#' @param insertRows Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"end"}: after the last line; \code{"mark"}: at the table mark with the number \code{mark}, see the option \code{act.layout.table.char}), \code{sec} (numeric), \code{mark} (integer; the table marks of the verbal tiers counted in print order) and \code{text} (character; the line the text output shows at that place, may be empty). The transcript itself is rendered as without them, except at a table mark that stands beside a line break mark: the line breaks there for the row.
+#' @param insertRows Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each, rows of the same place in their order: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"start"}: before the first line; \code{"end"}: after the last line; \code{"mark"}: at the table mark with the number \code{mark}, see the option \code{act.layout.table.char}), \code{sec} (numeric), \code{mark} (integer; the table marks of the verbal tiers counted in print order) and \code{text} (character; the line the text output shows at that place, may be empty). The transcript itself is rendered as without them, except at a table mark that stands beside a line break mark: the line breaks there for the row.
 #'
 #' @return List with the rendered \code{lines}, the line \code{plan}, the
 #' engine \code{result} frame (one row per annotation; its column
@@ -12724,7 +12736,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 #' \code{helper_layout_anchors}), the bracket \code{pairs} and the
 #' multimodal symbol \code{matches}. With \code{insertRows} also
 #' \code{inserts}: data.frame with \code{id}, \code{after_plan} (the row
-#' of \code{plan} the insert row stands after), \code{text}, \code{placed}
+#' of \code{plan} the insert row stands after, 0 = before the first line), \code{text}, \code{placed}
 #' and \code{reason} (why a row has no place). \code{tableMarks}: data.frame of the table marks found, in print order (\code{mark}, \code{tierName}, \code{annotationID}, \code{startsec}, \code{sec} the time of the mark, \code{place} a time inside the letter after it, \code{pair} beside a line break mark, \code{used} named by an insert row, \code{cut} the line breaks there).
 #'
 #' @export
