@@ -30,25 +30,47 @@ helper_layout_render(
 
 \item{filterSectionEndsec}{Numeric; end of a section in seconds.}
 
-\item{layerOrder}{Vector of character strings; order of the layers within a block. An entry stands for its layer and for every layer that continues it after a separator (\code{"trans"} also covers \code{"trans-en"}); a layer named exactly keeps its own entry. \code{NULL} keeps the tier order of the annotation file.}
+\item{layerOrder}{Vector of character strings; order of the layers within a block. An entry stands for its
+layer and for every layer that continues it after a separator (\code{"trans"} also covers
+\code{"trans-en"}); a layer named exactly keeps its own entry. \code{NULL} keeps the tier order of the
+annotation file.}
 
-\item{mainTierNames}{Vector of character strings; exact names of the tiers to treat as main tiers. \code{NULL} derives the main flag from the tier styles of the profile; without any tier style every tier counts as a main tier.}
+\item{mainTierNames}{Vector of character strings; exact names of the tiers to treat as main tiers.
+\code{NULL} derives the main flag from the tier styles of the profile; without any tier style every tier
+counts as a main tier.}
 
-\item{alignChars}{Named vector of character strings; anchor characters per layer tier (names = tier names, values = the characters). \code{NULL} derives them from the tier styles of the profile. Catch-all multimodal tiers without an entry anchor on the union of all given characters.}
+\item{alignChars}{Named vector of character strings; anchor characters per layer tier (names = tier names,
+values = the characters). \code{NULL} derives them from the tier styles of the profile. Catch-all
+multimodal tiers without an entry anchor on the union of all given characters.}
 
-\item{alignModes}{Named vector of character strings; alignment mode per layer tier (\code{"bracket"} for spans with open and close, \code{"point"} for single spots). \code{NULL} derives the mode from the tier styles of the profile; without any source the mode defaults to \code{"bracket"}.}
+\item{alignModes}{Named vector of character strings; alignment mode per layer tier (\code{"bracket"} for
+spans with open and close, \code{"point"} for single spots). \code{NULL} derives the mode from the tier
+styles of the profile; without any source the mode defaults to \code{"bracket"}.}
 
-\item{insertArrowStartsec}{Numeric; start time (seconds) of an annotation to mark with the arrow of the profile, e.g. a search hit. All lines get room for the arrow before the line number, so the marked line stays in its column. \code{NA}: no arrow.}
+\item{insertArrowStartsec}{Numeric; start time (seconds) of an annotation to mark with the arrow of the
+profile, e.g. a search hit. All lines get room for the arrow before the line number, so the marked line
+stays in its column. \code{NA}: no arrow.}
 
 \item{insertArrowEndsec}{Numeric; end time (seconds) of the annotation to mark.}
 
 \item{insertArrowTierName}{Character string; tier name of the annotation to mark.}
 
-\item{style}{Transcript profile: the name of a profile, the path of a profile file or a profile read with \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.}
+\item{style}{Transcript profile: the name of a profile, the path of a profile file or a profile read with
+\code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.}
 
-\item{symbolOrder}{Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them. They are printed with the closing ones first, then the others in this order and the characters of point tiers last; characters not named keep the order they were typed in. The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.}
+\item{symbolOrder}{Vector of character strings; the order of the anchor characters where several of them
+stand side by side in a verbal line without text between them. They are printed with the closing ones
+first, then the others in this order and the characters of point tiers last; characters not named keep the
+order they were typed in. The annotation file keeps its order. \code{NULL} prints them as typed, except
+that closing characters go in front of opening ones of the same moment.}
 
-\item{insertRows}{Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each, rows of the same place in their order: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"start"}: before the first line; \code{"end"}: after the last line; \code{"mark"}: at the table mark with the number \code{mark}, see the option \code{act.layout.table.char}), \code{sec} (numeric), \code{mark} (integer; the table marks of the verbal tiers counted in print order) and \code{text} (character; the line the text output shows at that place, may be empty). The transcript itself is rendered as without them, except at a table mark that stands beside a line break mark: the line breaks there for the row.}
+\item{insertRows}{Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row
+each, rows of the same place in their order: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time
+\code{sec}; \code{"start"}: before the first line; \code{"end"}: after the last line; \code{"mark"}: at the table mark with the number
+\code{mark}, see the option \code{act.layout.table.char}), \code{sec} (numeric), \code{mark} (integer; the
+table marks of the verbal tiers counted in print order) and \code{text} (character; the line the text
+output shows at that place, may be empty). The transcript itself is rendered as without them, except at a
+table mark that stands beside a line break mark: the line breaks there for the row.}
 }
 \value{
 List with the rendered \code{lines}, the line \code{plan}, the
@@ -63,7 +85,10 @@ single rendering - the \code{anchors} table (as in
 multimodal symbol \code{matches}. With \code{insertRows} also
 \code{inserts}: data.frame with \code{id}, \code{after_plan} (the row
 of \code{plan} the insert row stands after, 0 = before the first line), \code{text}, \code{placed}
-and \code{reason} (why a row has no place). \code{tableMarks}: data.frame of the table marks found, in print order (\code{mark}, \code{tierName}, \code{annotationID}, \code{startsec}, \code{sec} the time of the mark, \code{place} a time inside the letter after it, \code{pair} beside a line break mark, \code{used} named by an insert row, \code{cut} the line breaks there).
+and \code{reason} (why a row has no place). \code{tableMarks}: data.frame of the table marks found, in
+print order (\code{mark}, \code{tierName}, \code{annotationID}, \code{startsec}, \code{sec} the time of
+the mark, \code{place} a time inside the letter after it, \code{pair} beside a line break mark,
+\code{used} named by an insert row, \code{cut} the line breaks there).
 }
 \description{
 Renders a single transcript into aligned print-transcript lines using the

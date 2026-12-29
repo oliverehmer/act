@@ -31,8 +31,6 @@ LATCH_RESERVE_CHAR <- "\ue002"
 # the talk of 402_009 line 03 was torn apart to spare one layer row).
 SMALL_SHORTAGE_MAX <- 3L
 # Mark identity: every matched boundary stands in the working text as a character of its own (.mark_places_enter).
-# FALSE = the engine works on the typed characters, as before.
-MARK_PLACES <- TRUE
 # The first place character: U+E000 to U+E002 are control characters of the engine (KEEP_TOGETHER_CHAR ...).
 MARK_PLACE_FIRST <- 0xE100L
 # Rows of the rectangle a sign without a number asks for in a gloss or a
@@ -162,16 +160,95 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	invisible(NULL)
 }
 
-.align_and_render_once_0 <- function(ann, text_body_width, arrow_mode = "stem",
-                                   verbal_align = TRUE, layout_mode = "gat",
-                                   symbol_merge = FALSE, time_tolerance = 0.5,
-                                   time_tolerance_point = 0.2,
-                                   min_description = 10L, lone_symbol_fill = 2L,
-                                   symbol_order = NULL, layer_order = NULL,
-                                   layer_rows = "person", rect_off_start = character(0)) {
-	if (!identical(arrow_mode, "space")) arrow_mode <- "stem"
-	.PROBE$early_log <- NULL
+# The time between two marks that are one moment: the seam of two annotations that follow each other, and two
+# actions that begin or end together (the ONE value for the print and for the validation, user 29.12.2026).
+.MARK_SEAM <- 0.02
 
+# The text of an annotation with the mark `g` in the group of marks at its end, in front of the marks that stand there:
+# the last mark of an annotation is its end, and a mark behind it took that place in time ('+(0.4) +' with the mark
+# at the very end: the '+' lost the action that ends there to the '+' of the next annotation).
+.mark_to_line_end <- function(text, g, marks) {
+	graphemes <- helper_text_graphemes_split(stringr::str_trim(text, side = "right"))
+	at <- length(graphemes)
+	while (at > 0L && graphemes[at] %in% marks) at <- at - 1L
+	paste(append(graphemes, g, after = at), collapse = "")
+}
+
+# The marks at the edge of an annotation are one group with the marks at the edge of the annotation that follows
+# directly: what closes stands in front of the seam, what opens behind it (user 29.12.2026). A mark typed at the
+# very start of an annotation (in front of its first word or pause) that only closes actions is printed at the end
+# of the line before, so the new line begins with opening marks only (706_002: '+(0.4) +' / '+\u25a1%tOdas' prints
+# '+(0.4) +\u25a1' and the action closes there with '->\u25a1'). Whether a mark closes comes from the pairing, so
+# the pass is read once, the marks are moved in the text and the pass is read again. NULL: nothing to move.
+# `skip`: rows whose marks stay (see .align_pass_head). The result names every moved pair, so that the caller can
+# see whether the action still closes at the moved mark.
+.closing_marks_before_seam <- function(ann, head, skip = integer(0)) {
+	rows <- head$ann
+	matches <- head$mm_matches
+	if (is.null(matches) || nrow(matches) == 0L || is.null(rows)) return(NULL)
+	marks <- head$mm_anchor_chars
+	main_rows <- which(rows$is_main %in% TRUE)
+	moves <- NULL
+	for (x in setdiff(main_rows, skip)) {
+		graphemes <- helper_text_graphemes_split(rows$content[x])
+		run <- integer(0)
+		for (k in seq_along(graphemes)) {
+			if (graphemes[k] %in% marks) run <- c(run, k) else if (!stringr::str_detect(graphemes[k], "^\\s$")) break
+		}
+		if (length(run) == 0L || length(run) == sum(!stringr::str_detect(graphemes, "^\\s$"))) next
+		before <- main_rows[main_rows != x & abs(rows$endsec[main_rows] - rows$startsec[x]) <= .MARK_SEAM &
+		                    rows$startsec[main_rows] < rows$startsec[x]]
+		before <- before[rows$tierName[before] == rows$tierName[x] |
+		                 vapply(rows$content[before], .is_pause_only_content, logical(1), anchor_char_set = marks)]
+		if (length(before) == 0L) next
+		y <- before[order(rows$tierName[before] != rows$tierName[x])][1]
+		raw_x <- which(ann$is_main %in% TRUE & ann$tierName == rows$tierName[x] & abs(ann$startsec - rows$startsec[x]) < 1e-6)
+		raw_y <- which(ann$is_main %in% TRUE & ann$tierName == rows$tierName[y] & abs(ann$endsec - rows$endsec[y]) < 1e-6)
+		if (length(raw_x) != 1L || length(raw_y) != 1L) next
+		for (k in run) {
+			g <- graphemes[k]
+			if (g %in% head$point_chars) next
+			number <- sum(graphemes[seq_len(k)] == g)
+			pairs <- matches[matches$main_row == x & matches$char == g & matches$main_occurrence == number, , drop = FALSE]
+			if (nrow(pairs) == 0L) next
+			closes <- vapply(seq_len(nrow(pairs)), function(p) {
+				layer <- .symbol_times_of(rows, pairs$layer_row[p], g)
+				hit <- which(layer$occurrence == pairs$layer_occurrence[p])
+				length(hit) == 1L && isTRUE(layer$trailing[hit]) && !isTRUE(layer$leading[hit]) &&
+					!identical(rows$align_mode[pairs$layer_row[p]], "point")
+			}, logical(1))
+			if (!all(closes)) next
+			typed <- helper_text_graphemes_split(ann$content[raw_x])
+			at <- which(typed == g)
+			words <- which(!(typed %in% marks) & !stringr::str_detect(typed, "^\\s$"))
+			if (length(at) < number || length(words) == 0L || at[number] > words[1]) next
+			ann$content[raw_x] <- paste(typed[-at[number]], collapse = "")
+			ann$content[raw_y] <- .mark_to_line_end(ann$content[raw_y], g, marks)
+			graphemes[k] <- " "
+			moves <- rbind(moves, data.frame(from = x, to = y, layer_row = pairs$layer_row, layer_occurrence = pairs$layer_occurrence, char = g))
+		}
+	}
+	if (is.null(moves)) NULL else list(ann = ann, moves = moves)
+}
+
+.align_pass_head <- function(ann, text_body_width, verbal_align, layout_mode, time_tolerance, rect_off_start) {
+	head <- .align_pass_head_once(ann, text_body_width, verbal_align, layout_mode, time_tolerance, rect_off_start)
+	moved <- .closing_marks_before_seam(ann, head)
+	if (is.null(moved)) return(head)
+	again <- .align_pass_head_once(moved$ann, text_body_width, verbal_align, layout_mode, time_tolerance, rect_off_start)
+	# the time of a mark inside an annotation is read from its place in the text: a moved mark can lose its action to
+	# another mark of the line ('(2.2)+%(0.4)%' with a second '+' at its end). Such a row keeps its marks as typed.
+	kept <- paste(again$mm_matches$layer_row, again$mm_matches$layer_occurrence, again$mm_matches$char, again$mm_matches$main_row)
+	lost <- !(paste(moved$moves$layer_row, moved$moves$layer_occurrence, moved$moves$char, moved$moves$to) %in% kept)
+	if (!any(lost)) return(again)
+	moved <- .closing_marks_before_seam(ann, head, skip = unique(moved$moves$from[lost]))
+	if (is.null(moved)) return(head)
+	.align_pass_head_once(moved$ann, text_body_width, verbal_align, layout_mode, time_tolerance, rect_off_start)
+}
+
+# The beginning of a pass: rows joined, bracket pairs, rectangles, the matching of the marks. It reads nothing but
+# its arguments, so the passes of one call share it.
+.align_pass_head_once <- function(ann, text_body_width, verbal_align, layout_mode, time_tolerance, rect_off_start) {
 	mm_anchor_chars <- unique(unlist(
 		lapply(ann$align_chars[!is.na(ann$align_chars)],
 		       function(x) strsplit(x, "")[[1]])))
@@ -231,11 +308,39 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	if (!is.null(ann_updated)) ann <- ann_updated
 	mm_matches <- .overlap_open_to_turn(ann, mm_matches)
 	ann$lead_first <- .leads_transcript(ann)
+	list(ann = ann, mm_anchor_chars = mm_anchor_chars, point_chars = point_chars, main_fragment_starts = main_fragment_starts,
+	     pairs = pairs, ref_main = ref_main, rect_forced = rect_forced, rect_off_start = rect_off_start, mm_matches = mm_matches)
+}
+.render_pass <- function(ann, text_body_width, arrow_mode = "stem",
+                                   verbal_align = TRUE, layout_mode = "gat",
+                                   symbol_merge = FALSE, time_tolerance = 0.5,
+                                   time_tolerance_point = 0.2,
+                                   min_description = 10L, lone_symbol_fill = 2L,
+                                   symbol_order = NULL, layer_order = NULL,
+                                   layer_rows = "person", rect_off_start = character(0),
+                         asks = NULL) {
+	if (!identical(arrow_mode, "space")) arrow_mode <- "stem"
+	mondada <- identical(layout_mode, "mondada")
+	.MARK$early_log <- NULL
+
+	pass_head <- .pass_memo("head", list(ann, text_body_width, verbal_align, layout_mode, time_tolerance, rect_off_start),
+		function() .align_pass_head(ann, text_body_width, verbal_align, layout_mode, time_tolerance, rect_off_start))
+	ann <- pass_head$ann
+	mm_anchor_chars <- pass_head$mm_anchor_chars
+	point_chars <- pass_head$point_chars
+	main_fragment_starts <- pass_head$main_fragment_starts
+	pairs <- pass_head$pairs
+	.PASS$pairs <- pairs
+	on.exit(.PASS$pairs <- NULL, add = TRUE)
+	ref_main <- pass_head$ref_main
+	rect_forced <- pass_head$rect_forced
+	rect_off_start <- pass_head$rect_off_start
+	mm_matches <- pass_head$mm_matches
 
 	all_anchor_chars <- unique(c("[", mm_anchor_chars))
 	# A line break the user typed at a mark holds for its partner too, and a mark
 	# shared by two descriptions stands on both lines (user 16.12.2026).
-	ann <- .overlap_edge_breaks_set(ann)
+	ann <- .search_overlap_edge_apply(ann, asks$bracket_breaks)
 	typed_breaks <- .typed_breaks_at_marks(ann, mm_matches, all_anchor_chars)
 	ann <- typed_breaks$ann
 	mm_matches <- typed_breaks$mm
@@ -244,18 +349,16 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	.MARK$kind <- NULL
 	on.exit(rm(list = ls(.MARK), envir = .MARK), add = TRUE)
 	anchor_chars_typed <- mm_anchor_chars
-	if (isTRUE(MARK_PLACES)) {
-		placed <- .mark_places_enter(ann, mm_matches, mm_anchor_chars,
-			tables = list(no_fold = typed_breaks$no_fold, done = typed_breaks$done))
-		ann <- placed$ann
-		mm_matches <- placed$mm
-		typed_breaks$no_fold <- placed$tables$no_fold
-		typed_breaks$done <- placed$tables$done
-		.MARK$kind <- placed$kind
-		mm_anchor_chars <- .mark_set_with_places(mm_anchor_chars)
-		all_anchor_chars <- .mark_set_with_places(all_anchor_chars)
-		point_chars <- .mark_set_with_places(point_chars)
-	}
+	placed <- .mark_places_enter(ann, mm_matches, mm_anchor_chars,
+		tables = list(no_fold = typed_breaks$no_fold, done = typed_breaks$done))
+	ann <- placed$ann
+	mm_matches <- placed$mm
+	typed_breaks$no_fold <- placed$tables$no_fold
+	typed_breaks$done <- placed$tables$done
+	.MARK$kind <- placed$kind
+	mm_anchor_chars <- .mark_set_with_places(mm_anchor_chars)
+	all_anchor_chars <- .mark_set_with_places(all_anchor_chars)
+	point_chars <- .mark_set_with_places(point_chars)
 	ann_base <- ann
 	mm_matches_base <- mm_matches
 	no_fold <- typed_breaks$no_fold
@@ -273,6 +376,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	# a line of nothing but pauses and its cluster (user rule R2, 09.12.2026).
 	fold_kept <- NULL
 	fold_rounds <- 0L
+	late_rounds <- 0L
 	# An utterance whose rectangle leaves marks alone on the line below is set
 	# again with the rule of today ("main row:utterance", "main row:*" = the whole
 	# turn; user 08.12.2026).
@@ -306,6 +410,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 
 	ann <- apply_bracket_interna_padding(ann, pairs)
 	ann <- apply_bracket_gap_padding(ann, pairs, text_body_width)
+	ann <- apply_bracket_lead_padding(ann, pairs, text_body_width)
 	if (!is.null(symbol_order) && length(mm_anchor_chars) > 0) {
 		ann <- apply_cluster_symbol_order(ann, mm_matches, mm_anchor_chars, symbol_order,
 		                                  point_chars, no_fold = no_fold_now,
@@ -342,7 +447,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	if (nrow(mm_matches) > 0) {
 		preliminary <- .render_main_positions(ann, pairs, text_body_width,
 		                                      ref_main, mm_matches, main_fragment_starts, arrow_mode,
-		                                      all_anchor_chars)
+		                                      all_anchor_chars, mondada = mondada)
 		if (is.null(symbol_order)) {
 			ann <- apply_cluster_close_open_reorder(ann, mm_matches, preliminary,
 			                                        all_anchor_chars, time_tolerance,
@@ -351,14 +456,15 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		ann <- .apply_unfold_breaks(ann, no_fold_now, mm_matches,
 		                            all_anchor_chars)
 		ann$hanging_marks <- .main_hanging_marks(ann, setdiff(all_anchor_chars, "["))
-		ann <- apply_mm_span_stretch(ann, mm_matches, all_anchor_chars, preliminary, text_body_width)
+		ann <- apply_mm_span_stretch(ann, mm_matches, all_anchor_chars, preliminary, text_body_width, early_off = asks$early_off)
 		preliminary <- .render_main_positions(ann, pairs, text_body_width,
 		                                      ref_main, mm_matches, main_fragment_starts, arrow_mode,
-		                                      all_anchor_chars)
+		                                      all_anchor_chars, mondada = mondada)
 		ann <- apply_main_break_hints(ann, mm_matches, preliminary,
 		                              text_body_width, min_description,
 		                              anchor_chars = all_anchor_chars,
-		                              closing_first = !is.null(symbol_order))
+		                              closing_first = !is.null(symbol_order),
+		                              mark_breaks = asks$mark_breaks, early_off = asks$early_off)
 		# Moving a mark to the next line changes the spans around it, so the
 		# widening has to run again on the new layout - otherwise the
 		# description that just moved down has no room to reach its closing
@@ -368,10 +474,10 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		for (pass in seq_len(4L)) {
 			preliminary <- .render_main_positions(ann, pairs, text_body_width,
 			                                      ref_main, mm_matches, main_fragment_starts, arrow_mode,
-			                                      all_anchor_chars)
+			                                      all_anchor_chars, mondada = mondada)
 			text_before <- ann$text
 			ann <- apply_mm_span_stretch(ann, mm_matches, all_anchor_chars,
-			                             preliminary, text_body_width)
+			                             preliminary, text_body_width, early_off = asks$early_off)
 			if (identical(ann$text, text_before)) break
 		}
 	}
@@ -401,13 +507,13 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		for (pass in seq_len(passes)) {
 			measured <- .render_main_positions(ann, pairs, text_body_width,
 			                                   ref_main, mm_matches, main_fragment_starts, arrow_mode,
-			                                   all_anchor_chars)
+			                                   all_anchor_chars, mondada = mondada)
 			text_before <- ann$text
 			ann_before <- ann
 			if (plain_rows) {
 				ann <- apply_plain_room(ann, measured, ref_main, text_body_width,
 				                        mm_matches = mm_matches, anchor_chars = all_anchor_chars,
-				                        closing_first = !is.null(symbol_order), rect_off = rect_off)
+				                        closing_first = !is.null(symbol_order), rect_off = rect_off, mondada = mondada)
 			}
 			if (identical(ann$text, text_before)) {
 				ann <- .drop_lone_word_breaks(ann, all_anchor_chars)
@@ -417,7 +523,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 					measure_row = function(tried, i) {
 						.render_main_row(tried, i, measured, pairs, text_body_width,
 						                 ref_main, mm_matches, main_fragment_starts, arrow_mode,
-						                 all_anchor_chars)
+						                 all_anchor_chars, mondada = mondada)
 					})
 			}
 			if (identical(ann$text, text_before)) break
@@ -432,7 +538,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		if (is.null(preliminary) && nrow(mm_matches) > 0) {
 			preliminary <- .render_main_positions(ann, pairs, text_body_width,
 			                                      ref_main, mm_matches, main_fragment_starts, arrow_mode,
-			                                      all_anchor_chars)
+			                                      all_anchor_chars, mondada = mondada)
 		}
 	}
 	# Unfold at break (user rule 2026-08-17): folded marks whose closing
@@ -464,7 +570,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		for (pass in seq_len(4L)) {
 			measured <- .render_main_positions(ann, pairs, text_body_width,
 			                                   ref_main, mm_matches, main_fragment_starts, arrow_mode,
-			                                   all_anchor_chars)
+			                                   all_anchor_chars, mondada = mondada)
 			text_before <- ann$text
 			ann <- .drop_mark_only_breaks(ann, measured, all_anchor_chars,
 			                              no_fold = no_fold_now)
@@ -473,19 +579,19 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		for (pass in seq_len(8L)) {
 			measured <- .render_main_positions(ann, pairs, text_body_width,
 			                                   ref_main, mm_matches, main_fragment_starts, arrow_mode,
-			                                   all_anchor_chars)
+			                                   all_anchor_chars, mondada = mondada)
 			text_before <- ann$text
 			ann <- .drop_fill_before_closing(ann, measured, mm_matches, all_anchor_chars,
 				measure_row = function(tried, i) {
 					.render_main_row(tried, i, measured, pairs, text_body_width,
 					                 ref_main, mm_matches, main_fragment_starts, arrow_mode,
-					                 all_anchor_chars)
+					                 all_anchor_chars, mondada = mondada)
 				})
 			if (identical(ann$text, text_before)) break
 		}
 		for (pass in seq_len(4L)) {
 			measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches,
-			                                   main_fragment_starts, arrow_mode, all_anchor_chars)
+			                                   main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
 			text_before <- ann$text
 			ann <- .drop_stale_hint_breaks(ann, measured, all_anchor_chars, text_body_width, min_description)
 			if (identical(ann$text, text_before)) break
@@ -498,30 +604,34 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		# keep a word or a mark from standing alone.
 		for (again in seq_len(6L)) {
 			text_start <- ann$text
-			measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars)
+			measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
 			ann <- apply_main_break_hints(ann, mm_matches, measured, text_body_width, min_description,
-			                              anchor_chars = all_anchor_chars, closing_first = !is.null(symbol_order))
-			if (identical(ann$text, text_start)) break
+			                              anchor_chars = all_anchor_chars, closing_first = !is.null(symbol_order),
+			                              mark_breaks = asks$mark_breaks, early_off = asks$early_off)
 			for (pass in seq_len(4L)) {
 				before <- ann$text
-				measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars)
-				ann <- apply_mm_span_stretch(ann, mm_matches, all_anchor_chars, measured, text_body_width)
+				measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
+				ann <- apply_mm_span_stretch(ann, mm_matches, all_anchor_chars, measured, text_body_width, early_off = asks$early_off)
 				if (identical(ann$text, before)) break
 			}
+			# the widening is asked on this layout also when no early break came: the room for a translation began a line
+			# further left, and two marks that were on two lines before now share one (203_047 '(.) el giRAR.')
+			if (identical(ann$text, text_start)) break
 			if (plain_rows) {
 				for (pass in seq_len(12L)) {
 					before <- ann$text
-					measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars)
+					measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts,
+						arrow_mode, all_anchor_chars, mondada = mondada)
 					ann <- apply_plain_room(ann, measured, ref_main, text_body_width,
 					                        mm_matches = mm_matches, anchor_chars = all_anchor_chars,
-					                        closing_first = !is.null(symbol_order), rect_off = rect_off)
+					                        closing_first = !is.null(symbol_order), rect_off = rect_off, mondada = mondada)
 					if (identical(ann$text, before)) break
 				}
 			}
 			ann <- .drop_lone_word_breaks(ann, all_anchor_chars)
 			for (pass in seq_len(4L)) {
 				before <- ann$text
-				measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars)
+				measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
 				ann <- .drop_mark_only_breaks(ann, measured, all_anchor_chars, no_fold = no_fold_now)
 				if (identical(ann$text, before)) break
 			}
@@ -531,28 +641,46 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		for (pass in seq_len(8L)) {
 			measured <- .render_main_positions(ann, pairs, text_body_width,
 			                                   ref_main, mm_matches, main_fragment_starts, arrow_mode,
-			                                   all_anchor_chars)
+			                                   all_anchor_chars, mondada = mondada)
 			text_before <- ann$text
 			ann <- .drop_fill_before_closing(ann, measured, mm_matches, all_anchor_chars,
 				measure_row = function(tried, i) {
 					.render_main_row(tried, i, measured, pairs, text_body_width,
 					                 ref_main, mm_matches, main_fragment_starts, arrow_mode,
-					                 all_anchor_chars)
+					                 all_anchor_chars, mondada = mondada)
 				})
 			if (identical(ann$text, text_before)) break
 		}
-		measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars)
+		measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
 		ann <- .widen_small_shortage(ann, measured, mm_matches, all_anchor_chars, text_body_width,
 			measure_row = function(tried, i) {
-				.render_main_row(tried, i, measured, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars)
+				.render_main_row(tried, i, measured, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
 			}, max_blanks = SMALL_SHORTAGE_MAX)
 	}
-	ann <- .probe_shrink_apply(ann, all_anchor_chars)
+	ann <- .search_shrink_apply(ann, all_anchor_chars, asks$fill_back)
+	# The early break is asked once more on the layout that stays (above), after the rounds that undo folds: a mark
+	# folded from two typed ones that such a break brought to the start of a line stood once, and the description
+	# that ends there ran on with an arrow (208_032 'aHI+? (-)' / '+cuando abren'). Asked again on this layout.
+	if (late_rounds < 2L && nrow(mm_matches) > 0 && is.finite(text_body_width)) {
+		measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
+		late <- .folds_across_break(ann, merge_events, mm_matches, fold, measured, all_anchor_chars)
+		late <- .no_fold_rename(late, lapply(ann_frame$content, function(x) if (is.na(x)) character(0) else helper_text_graphemes_split(x)),
+		                        lapply(ann_base$content, function(x) if (is.na(x)) character(0) else helper_text_graphemes_split(x)))
+		known <- c(if (!is.null(no_fold)) paste(no_fold$row, no_fold$char, no_fold$occurrence),
+		           if (!is.null(fold_kept)) paste(fold_kept$row, fold_kept$char, fold_kept$occurrence))
+		late <- late[!(paste(late$row, late$char, late$occurrence) %in% known), , drop = FALSE]
+		if (nrow(late) > 0L) {
+			no_fold <- .no_fold_bind(no_fold, late)
+			late_rounds <- late_rounds + 1L
+			unfold_rounds <- 0L
+			next
+		}
+	}
 	seam_rerun <- FALSE
 	if (nrow(mm_matches) > 0 && is.finite(text_body_width)) {
 		measured <- .render_main_positions(ann, pairs, text_body_width,
 		                                   ref_main, mm_matches, main_fragment_starts, arrow_mode,
-		                                   all_anchor_chars)
+		                                   all_anchor_chars, mondada = mondada)
 		if (!is.null(seam_done) && nrow(seam_done) > 0) {
 			bad <- .seam_splits_misplaced(seam_done, mm_matches_base, fold, measured,
 			                              ann, all_anchor_chars)
@@ -570,11 +698,11 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			}
 		}
 		if (!seam_rerun && seam_rounds < 3L) {
-			single <- .probe_seams_single(ann, ann_base, mm_matches_base, fold, measured, all_anchor_chars)
+			single <- .seam_marks_twice(ann, ann_base, mm_matches_base, fold, measured, all_anchor_chars)
 			for (s in seq_len(if (is.null(single)) 0L else nrow(single))) {
-				d <- .probe_seam_double(ann_base, mm_matches_base, single$layer_row[s], single$char[s], single$k[s])
+				d <- .seam_mark_twice(ann_base, mm_matches_base, single$layer_row[s], single$char[s], single$k[s])
 				ann_base <- d$ann; mm_matches_base <- d$mm
-				d <- .probe_seam_double(ann_base_seamless, mm_matches_seamless, single$layer_row[s], single$char[s], single$k[s])
+				d <- .seam_mark_twice(ann_base_seamless, mm_matches_seamless, single$layer_row[s], single$char[s], single$k[s])
 				ann_base_seamless <- d$ann; mm_matches_seamless <- d$mm
 			}
 			seams <- .seams_at_line_edge(ann, ann_base, mm_matches_base, fold, measured,
@@ -646,6 +774,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	break
 	}
 
+	ann <- .edge_blanks_back(ann)
 	rendered_cache <- vector("list", nrow(ann))
 	rendered_lines <- vector("list", nrow(ann))
 	plain_targets  <- vector("list", nrow(ann))
@@ -733,7 +862,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 				arrow_mode    = arrow_mode,
 				pair_mode     = FALSE,
 				lead_allowed  = FALSE,
-				min_description = min_description)
+				min_description = min_description, mondada = mondada)
 			result$lines <- started$lines
 			plain_targets[[i]] <<- started$targets
 		} else {
@@ -755,7 +884,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 					min_description = min_description,
 					latch_reserve = latch_try && isTRUE(ann$is_main[i]),
 					rect_directives = if (is.null(ann$rect_directives)) NULL else ann$rect_directives[[i]]
-				)
+				, mondada = mondada)
 				if (!latch_try || !isTRUE(ann$is_main[i]) ||
 				    !.latch_reserve_harms(result$lines, nchar(prefix_cont_i), all_anchor_chars)) break
 			}
@@ -817,7 +946,15 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	# after a break for a bracket that stood alone the rows above the broken row stay as they are set: set again,
 	# they met the old positions of the rows below them and a row far above changed (nccsp25_001 line 15)
 	main_from <- 1L
+	forward_set <- integer(0)
 	report_marks <- integer(length(main_order))
+	# (rule 10, below: the pass is set again from here with breaks more in the texts it began with)
+	torn_tried <- .PASS$memo$torn_in_vain
+	torn_first <- FALSE
+	torn_tries <- 0L
+	torn_pending <- NULL
+	torn_text <- text_given
+	pass_start <- .pass_state_keep(environment(), leave = c("pass_start", "kept"))
 	repeat {
 		for (p in seq_along(main_order)) {
 			if (p < main_from) next
@@ -825,6 +962,33 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			report_marks[p] <- length(report_list)
 		}
 		main_from <- 1L
+		# A bracket whose only counterpart stands in a row further down is set before that row: where the counterpart
+		# came to stand further right (it answers a third row there), the row is set once more on the finished rows
+		# and its bracket goes under it ("[[AH;]]" stood twelve columns left of "ami[go ]", BOL SoniaYJanette).
+		if (nrow(pairs) > 0 && is.finite(text_body_width)) {
+			col_of <- function(row, occurrence) {
+				at <- rendered_cache[[row]]$positions
+				if (is.null(at)) return(NA_integer_)
+				c(at$col[at$char == "[" & at$occurrence == occurrence], NA_integer_)[1]
+			}
+			for (p in seq_along(main_order)) {
+				i <- main_order[p]
+				if (i %in% forward_set) next
+				mine <- rbind(data.frame(own = pairs$i_occurrence[pairs$i_row == i], row = pairs$j_row[pairs$i_row == i], occurrence = pairs$j_occurrence[pairs$i_row == i]),
+					data.frame(own = pairs$j_occurrence[pairs$j_row == i], row = pairs$i_row[pairs$j_row == i], occurrence = pairs$i_occurrence[pairs$j_row == i]))
+				if (nrow(mine) == 0L) next
+				above <- mine$row %in% main_order[seq_len(p - 1L)]
+				for (own in setdiff(mine$own[!above], mine$own[above])) {
+					partner <- mine[mine$own == own & mine$row %in% main_order, , drop = FALSE]
+					far <- vapply(seq_len(nrow(partner)), function(q) col_of(partner$row[q], partner$occurrence[q]), integer(1))
+					if (any(far > col_of(i, own), na.rm = TRUE)) {
+						forward_set <- c(forward_set, i)
+						render_row(i)
+						break
+					}
+				}
+			}
+		}
 		if (nrow(pairs) > 0) {
 			rendered_lines <- align_close_bracket_lines(ann, rendered_lines, pairs,
 			                                            text_body_width)
@@ -858,7 +1022,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			for (i in setdiff(main_order, room_closed)) {
 				if (!wide(i)) next
 				back <- .partner_room_break(ann, i, anchor_specs, rendered_lines, text_given, text_body_width, room_tried,
-				                            marks = setdiff(all_anchor_chars, "["))
+				                            marks = setdiff(all_anchor_chars, "["), mondada = mondada)
 				if (is.null(back)) { room_closed <- c(room_closed, i); next }
 				room_tried <- c(room_tried, back$key)
 				torn_change <- !any(nchar(rendered_lines[[i]]) > text_body_width)
@@ -896,13 +1060,67 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 				change <- back
 			}
 		}
+		# Rule 10: the row of another speaker stands under the line that holds its bracket. An annotation that begins on
+		# that line and ends on a later one is torn around that row ("al" / ROB / "PAvo;"): the line breaks in front of
+		# the annotation instead - a break in front of an annotation is always allowed. Asked on the finished print:
+		# the breaks are written into the texts the pass began with and the pass is set anew, as for breaks that were
+		# typed - first all of them at once, and one at a time where that does not hold. Breaks are taken back - the
+		# print is then the one from before, kept whole - where an annotation they were set for is torn all the same,
+		# where another one is torn now, where they tear an annotation of the other speaker over two lines of this
+		# row, and where a description comes to stand on more rows than before. A break taken back is not tried again
+		# in the later passes of the print (each try sets the whole pass: 208_005 took four times as long).
+		if (is.null(change)) {
+			torn_now <- .annotations_torn(ann, main_order, anchor_specs, rendered_lines)
+			if (!is.null(torn_pending)) {
+				places <- paste(torn_now$row, torn_now$fragment)
+				still <- torn_pending$places %in% places
+				in_vain <- any(still) || !all(places %in% torn_pending$before) ||
+					.annotations_over_lines(ann, main_order, anchor_specs) > torn_pending$over ||
+					.layer_text_rows(ann, layer_order, rendered_lines) > torn_pending$rows
+				if (in_vain) {
+					# (`kept` is no part of what it holds: what is read after going back stands in it)
+					kept <- c(torn_pending$kept, list(keys = torn_pending$keys, still = still, tries = torn_tries))
+					.pass_state_restore(environment(), kept)
+					torn_tries <- kept$tries
+					# of several breaks those are in vain whose annotations are torn all the same; with none of these, one of
+					# them does harm elsewhere and they are tried one at a time
+					failed <- if (length(kept$keys) == 1L) kept$keys else kept$keys[kept$still]
+					if (length(failed) > 0L) {
+						torn_tried <- c(torn_tried, failed)
+						if (!is.null(.PASS$memo)) assign("torn_in_vain", torn_tried, envir = .PASS$memo)
+					} else {
+						torn_first <- TRUE
+					}
+					torn_now <- .annotations_torn(ann, main_order, anchor_specs, rendered_lines)
+				}
+				torn_pending <- NULL
+			}
+			torn <- if (torn_tries < 16L) {
+				.annotation_torn_breaks(ann, torn_now, torn_text, torn_tried, text_body_width, first = torn_first)
+			}
+			if (!is.null(torn)) {
+				kept <- .pass_state_keep(environment(), leave = c("pass_start", "kept"))
+				measures <- list(before = paste(torn_now$row, torn_now$fragment),
+					over = .annotations_over_lines(ann, main_order, anchor_specs),
+					rows = .layer_text_rows(ann, layer_order, rendered_lines))
+				.pass_state_restore(environment(), pass_start)
+				torn_tried <- kept$values$torn_tried
+				torn_first <- kept$values$torn_first
+				torn_tries <- kept$values$torn_tries + 1L
+				torn_text <- torn$text
+				torn_pending <- c(list(keys = torn$keys, places = torn$places, kept = kept), measures)
+				text_given <- torn_text
+				ann$text[main_order] <- text_given[main_order]
+				next
+			}
+		}
 		if (is.null(change)) break
 		text_given[change$row] <- change$text
 		ann$text <- text_given
 		report_list <- report_list[seq_len(report_given)]
 	}
 
-	early_found <- .early_breaks_needless(.PROBE$early_log, rendered_cache, ann, all_anchor_chars, text_body_width)
+	early_found <- .search_early_break_find(.MARK$early_log, rendered_cache, ann, all_anchor_chars, text_body_width)
 	ann$rendered_lines <- rendered_lines
 	ann$plain_line_targets <- plain_targets
 	ann$anchor_specs <- anchor_specs
@@ -962,7 +1180,6 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	attr(ann, "bracket_pairs") <- pairs
 	attr(ann, "mm_matches") <- mm_matches
 	attr(ann, "merge_events") <- merge_events
-	attr(ann, "merge_map") <- NULL
 	attr(ann, "ref_main") <- ref_main
 	attr(ann, "cluster_splits") <- attr(mm_matches, "cluster_splits")
 	rect_turns <- .plain_rect_turns(ann, ref_main, text_body_width)
@@ -978,15 +1195,40 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 # Renders the main rows exactly as pass 2 would, but only keeps the symbol
 # positions (char, occurrence, col, line). Nothing is emitted.
 
+# Most sweeps of a call measure a table that was measured before (205_005 mondada: 519 sweeps, 114 different
+# ones, 28.12.2026): one key for the whole sweep instead of one per row.
 .render_main_positions <- function(ann, pairs, text_body_width, ref_main,
                                    mm_matches, main_fragment_starts, arrow_mode,
-                                   all_anchor_chars) {
+                                   all_anchor_chars, mondada = FALSE) {
+	memo <- .PASS$memo
+	if (is.null(memo)) {
+		return(.render_main_positions_work(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts,
+			arrow_mode, all_anchor_chars, mondada = mondada))
+	}
+	key <- paste0("sweep", digest::digest(list(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts,
+		arrow_mode, all_anchor_chars, .MARK$folded, .MARK$kind, mondada), algo = "md5"))
+	kept <- memo[[key]]
+	if (!is.null(kept)) {
+		.layout_progress_sweep(0)
+		.layout_progress_sweep(1)
+		return(kept)
+	}
+	kept <- .render_main_positions_work(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts,
+		arrow_mode, all_anchor_chars, mondada = mondada)
+	assign(key, kept, envir = memo)
+	kept
+}
+
+.render_main_positions_work <- function(ann, pairs, text_body_width, ref_main,
+                                   mm_matches, main_fragment_starts, arrow_mode,
+                                   all_anchor_chars, mondada = FALSE) {
 	cache <- vector("list", nrow(ann))
 	.layout_progress_sweep(0)
+	fixed <- .row_memo_fixed(ann, text_body_width, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
 	for (i in which(ann$is_main)) {
 		cache[[i]] <- .render_main_row(ann, i, cache, pairs, text_body_width,
 		                               ref_main, mm_matches, main_fragment_starts, arrow_mode,
-		                               all_anchor_chars)
+		                               all_anchor_chars, fixed = fixed, mondada = mondada)
 		.layout_progress_sweep(sum(ann$is_main[seq_len(i)]) / sum(ann$is_main))
 	}
 	cache
@@ -998,12 +1240,51 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 # gave for the same inputs is kept, also for the next print of the file.
 .LAYOUT_ROW_MEMO <- new.env(parent = emptyenv(), hash = TRUE)
 
+# What the passes of ONE call of .align_and_render_once() compute alike is computed once (measured 28.12.2026,
+# 205_005 mondada: 16 passes, the matching of the marks 16 times on the same table). The memo lives for that call
+# only; without it (the interface for the validation) everything is computed as before.
+.PASS <- new.env()
+.pass_memo <- function(kind, parts, compute) {
+	memo <- .PASS$memo
+	if (is.null(memo)) return(compute())
+	# (the same objects compare at once; a digest of the whole table took 50 ms per pass)
+	for (kept in memo[[kind]]) if (identical(kept$parts, parts)) return(kept$value)
+	value <- compute()
+	assign(kind, c(memo[[kind]], list(list(parts = parts, value = value))), envir = memo)
+	value
+}
+# The same with a digest as key, for steps with many different inputs per call.
+.pass_memo_digest <- function(kind, parts, compute) {
+	memo <- .PASS$memo
+	if (is.null(memo)) return(compute())
+	key <- paste0(kind, digest::digest(parts, algo = "md5"))
+	kept <- memo[[key]]
+	if (!is.null(kept)) return(kept$value)
+	value <- compute()
+	assign(key, list(value = value), envir = memo)
+	value
+}
+# The rows of a small table as a list of its columns (`[.data.frame` on tables of a few marks was the largest
+# single cost of the span step, 28.12.2026). Read like the table: column[1], and length of a column for nrow().
+.frame_rows <- function(frame, keep) lapply(frame, function(column) column[keep])
+
+# The act options as the key of a row holds them. Within one call of .align_and_render_once() they are read once
+# (options() took 8 % of the time of a print, 28.12.2026); the engine itself sets none.
+.pass_act_options <- function() {
+	memo <- .PASS$memo
+	if (!is.null(memo) && !is.null(memo$act_options)) return(memo$act_options)
+	set <- options()
+	set <- digest::digest(set[startsWith(names(set), "act.")], algo = "md5")
+	if (!is.null(memo)) memo$act_options <- set
+	set
+}
+
 # The key holds everything the work on one row reads: the given values, and
 # the act options, which the engine reads on its way (a changed option must
 # never print an old result).
-.row_memo_key <- function(kind, ...) {
-	set <- options()
-	paste0(kind, digest::digest(list(..., set[startsWith(names(set), "act.")], .MARK$kind), algo = "md5"))
+# (and the mode: the tokens of a row end differently in mondada, see tokenize_content())
+.row_memo_key <- function(kind, ..., mondada = FALSE) {
+	paste0(kind, digest::digest(list(..., .pass_act_options(), .MARK$kind, mondada), algo = "md5"))
 }
 
 .row_memo_keep <- function(key, value) {
@@ -1020,26 +1301,35 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	     attributes(ann)[setdiff(names(attributes(ann)), c("names", "row.names", "class"))])
 }
 
+# What the keys of all rows of one sweep share, as one value (it was two thirds of what each key digested,
+# measured 28.12.2026): what hangs on the table, the width, the folded marks, the starts of the fragments, the
+# marks, the act options, the kinds of the marks and the mode.
+.row_memo_fixed <- function(ann, text_body_width, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = FALSE) {
+	digest::digest(list(attributes(ann)[setdiff(names(attributes(ann)), c("names", "row.names", "class"))], text_body_width,
+		.MARK$folded, main_fragment_starts, arrow_mode, all_anchor_chars, .pass_act_options(), .MARK$kind, mondada),
+		algo = "md5")
+}
+
 .render_main_row <- function(ann, i, cache, pairs, text_body_width, ref_main,
                              mm_matches, main_fragment_starts,
-                             arrow_mode, all_anchor_chars) {
+                             arrow_mode, all_anchor_chars, fixed = NULL, mondada = FALSE) {
 	# as in the work itself: a row is measured against the rows before it only
 	if (length(cache) >= i) cache[seq.int(i, length(cache))] <- list(NULL)
 	partners <- pairs[pairs$j_row %in% i, , drop = FALSE]
-	key <- .row_memo_key("row", .row_memo_fields(ann, i), partners, cache[partners$i_row],
-		text_body_width, mm_matches[mm_matches$main_row %in% i, , drop = FALSE], .MARK$folded,
-		main_fragment_starts, arrow_mode, all_anchor_chars)
+	if (is.null(fixed)) fixed <- .row_memo_fixed(ann, text_body_width, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
+	key <- paste0("row", digest::digest(list(lapply(ann, function(column) column[i]), partners, cache[partners$i_row],
+		mm_matches[mm_matches$main_row %in% i, , drop = FALSE], fixed), algo = "md5"))
 	kept <- .LAYOUT_ROW_MEMO[[key]]
 	if (!is.null(kept)) return(kept)
 	.row_memo_keep(key, .render_main_row_work(ann, i, cache, pairs, text_body_width, ref_main,
-		mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars))
+		mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada))
 }
 
 # One main row as `.render_main_positions()` measures it; `cache` holds the
 # rows measured before (overlap brackets align to them).
 .render_main_row_work <- function(ann, i, cache, pairs, text_body_width, ref_main,
                                   mm_matches, main_fragment_starts,
-                                  arrow_mode, all_anchor_chars) {
+                                  arrow_mode, all_anchor_chars, mondada = FALSE) {
 	# A single row is measured against the rows before it only, as in the whole
 	# pass: with the later rows in the cache the control measurement of an
 	# unchanged row gave other lines (24 of 1609 measurements, 13.12.2026), and
@@ -1060,7 +1350,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			prefix_cont  = ann$prefix_cont[i],
 			arrow_mode   = arrow_mode,
 			pair_mode    = identical(ann$align_mode[i], "bracket"),
-			latch_reserve = latch_try)
+			latch_reserve = latch_try, mondada = mondada)
 		if (!latch_try || !.latch_reserve_harms(result$lines, nchar(ann$prefix_cont[i]), all_anchor_chars)) break
 	}
 	result$lines <- .latch_reserve_resolve(result$lines, nchar(ann$prefix_cont[i]))
@@ -1076,6 +1366,128 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	     positions = extract_anchor_positions(result$lines, all_anchor_chars))
 }
 
+# The annotations torn around the row of another speaker (rule 10), as turn row and number of the annotation in it: the
+# annotation begins on a printed line under which the row of another speaker stands (that row has a bracket whose
+# partner is on this line) and ends on a later line.
+.annotations_torn <- function(ann, main_order, specs, rendered_lines) {
+	found <- data.frame(row = integer(0), fragment = integer(0))
+	for (i in main_order) {
+		lines <- rendered_lines[[i]]
+		fragments <- if (is.null(ann$fragments)) NULL else ann$fragments[[i]]
+		if (length(lines) < 2L) next
+		under <- integer(0)
+		for (j in setdiff(main_order, i)) {
+			asked <- specs[[j]]
+			if (is.null(asked) || nrow(asked) == 0L || identical(ann$tierName[j], ann$tierName[i])) next
+			under <- c(under, asked$target_line[asked$char == "[" & asked$source_row %in% i & !is.na(asked$target_line)])
+		}
+		under <- unique(under[under < length(lines)])
+		if (length(under) == 0L) next
+		pad <- nchar(ann$prefix_cont[i])
+		joined <- is.data.frame(fragments) && nrow(fragments) > 0L
+		# (a row that is one annotation has no parts: it begins on its first line and ends on its last)
+		starts <- if (joined) .fragment_text_starts(lines, fragments, pad)$line else 1L
+		ends <- if (joined) .fragment_text_ends(lines, fragments, pad) else length(lines)
+		torn <- which(!is.na(starts) & !is.na(ends) & starts %in% under & ends > starts)
+		if (length(torn) > 0L) found <- rbind(found, data.frame(row = i, fragment = torn))
+	}
+	found
+}
+
+# The texts of the turn rows (`text`: the texts the pass began with) broken in front of the torn annotations, all of
+# them or (`first`) the first one only; NULL when there is none to break. Left out: annotations in `tried`, the first
+# annotation of a row (no place in front of it in the row) and annotations wider than a line (torn with any break).
+.annotation_torn_breaks <- function(ann, torn, text, tried, width, first = FALSE) {
+	keys <- character(0)
+	places <- character(0)
+	found <- NULL
+	given <- text
+	# (from the last annotation of a row to the first: a break set does not move the places in front of it)
+	for (k in rev(seq_len(nrow(torn)))) {
+		i <- torn$row[k]
+		f <- torn$fragment[k]
+		fragments <- ann$fragments[[i]]
+		if (f < 2L || .annotation_torn_key(i, f, given) %in% tried) next
+		if (is.finite(width) && nchar(stringr::str_trim(fragments$content[f])) > width) next
+		graphemes <- helper_text_graphemes_split(text[i])
+		talk_at <- which(.text_graphemes_talk(text[i])$talk[[1]])
+		before <- cumsum(c(0L, vapply(.text_graphemes_talk(fragments$content)$talk, sum, integer(1))))
+		if (before[f] + 1L > length(talk_at)) next
+		start <- talk_at[before[f] + 1L]
+		# what the annotation begins with in front of its first letter (a latch sign, a bracket, a comment) stays with it
+		head <- helper_text_graphemes_split(stringr::str_trim(fragments$content[f]))
+		head <- head[seq_len(which(.text_graphemes_talk(paste(head, collapse = ""))$talk[[1]])[1] - 1L)]
+		fits <- TRUE
+		for (sign in rev(head)) {
+			while (sign != " " && start > 1L && graphemes[start - 1L] == " ") start <- start - 1L
+			if (start <= 1L || graphemes[start - 1L] != sign) { fits <- FALSE; break }
+			start <- start - 1L
+		}
+		if (!fits || start <= 1L) next
+		if (identical(graphemes[start], "=") && graphemes[start - 1L] != " ") {
+			# latched to the annotation before it: the line ends with the latch sign, which is set again on the next
+			graphemes <- append(graphemes, HARD_BREAK_CHAR, after = start)
+		} else if (identical(graphemes[start - 1L], " ")) {
+			graphemes[start - 1L] <- HARD_BREAK_CHAR
+		} else next
+		if (first) {
+			# (the first in the order of the rows is the last one met here)
+			keys <- .annotation_torn_key(i, f, given)
+			one <- given
+			one[i] <- paste(graphemes, collapse = "")
+			found <- list(keys = keys, places = paste(i, f), text = one)
+			next
+		}
+		keys <- c(keys, .annotation_torn_key(i, f, given))
+		places <- c(places, paste(i, f))
+		text[i] <- paste(graphemes, collapse = "")
+	}
+	if (length(keys) == 0L) return(NULL)
+	if (first) found else list(keys = keys, places = places, text = text)
+}
+
+# What names one try: the row, the annotation in it and the text of the row (the passes of one print differ in it).
+.annotation_torn_key <- function(row, fragment, text) paste(row, fragment, text[row], sep = "\r")
+
+# How many annotations of a row answer brackets on more than one printed line of another row: such an annotation is
+# printed in two parts, one under each of those lines.
+.annotations_over_lines <- function(ann, main_order, specs) {
+	n <- 0L
+	for (j in main_order) {
+		asked <- specs[[j]]
+		if (is.null(asked) || nrow(asked) == 0L) next
+		asked <- asked[asked$char == "[" & !is.na(asked$target_line) & !is.na(asked$source_row), , drop = FALSE]
+		if (nrow(asked) < 2L) next
+		fragments <- if (is.null(ann$fragments)) NULL else ann$fragments[[j]]
+		brackets <- if (is.data.frame(fragments) && nrow(fragments) > 0L) cumsum(stringr::str_count(fragments$content, stringr::fixed("["))) else Inf
+		part <- vapply(asked$occurrence, function(o) c(which(brackets >= o), length(brackets))[1], integer(1))
+		n <- n + sum(vapply(split(paste(asked$source_row, asked$target_line), part), function(lines) length(unique(lines)) > 1L, logical(1)))
+	}
+	n
+}
+
+# On how many printed rows the layer rows have text (letters): a description on two rows counts twice.
+.layer_text_rows <- function(ann, layer_order, rendered_lines) {
+	sum(vapply(layer_order, function(i) {
+		lines <- rendered_lines[[i]]
+		if (length(lines) == 0L) return(0L)
+		sum(stringr::str_detect(stringr::str_sub(lines, nchar(ann$prefix_cont[i]) + 1L), "\\p{L}"))
+	}, integer(1)))
+}
+
+# What a pass holds at one moment (the values in its frame without `leave`, and the logs of the marks), to go back to it.
+.pass_state_keep <- function(frame, leave = character(0)) {
+	values <- mget(setdiff(ls(frame, all.names = TRUE), leave), envir = frame)
+	list(values = values[!vapply(values, is.function, logical(1))], early_log = .MARK$early_log, edge_blanks = .MARK$edge_blanks)
+}
+
+.pass_state_restore <- function(frame, kept) {
+	list2env(kept$values, envir = frame)
+	.MARK$early_log <- kept$early_log
+	.MARK$edge_blanks <- kept$edge_blanks
+	invisible(NULL)
+}
+
 # ===== EARLY BREAK OF THE VERBAL LINE =====
 # A symbol that opens a layer description must not sit at the very end of a
 # verbal line - the description would have no room and would lose its
@@ -1088,7 +1500,8 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
                                    text_body_width, min_description,
                                    one_per_row = TRUE,
                                    anchor_chars = character(0),
-                                   closing_first = FALSE) {
+                                   closing_first = FALSE,
+                                   mark_breaks = NULL, early_off = NULL) {
 	if (nrow(mm_matches) == 0 || !is.finite(text_body_width)) return(ann)
 	for (main_row in unique(mm_matches$main_row)) {
 		# A row that never wraps must not get a hard break either - the
@@ -1106,7 +1519,7 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 		my_matches <- unique(mm_matches[mm_matches$main_row == main_row, c("layer_row", "char", "layer_occurrence", "main_row", "main_occurrence"), drop = FALSE])
 		# rule i: a description that came out on two lines without a rectangle asks its verbal line to break
 		# in front of its mark; the mark is named by its place in the printed row, never by a typed count
-		forced <- .wrapped_asked(main_row)
+		forced <- .search_wrap_asked(main_row, mark_breaks)
 		for (k in seq_len(nrow(my_matches) + nrow(forced))) {
 			asker <- NA_character_
 			if (k > nrow(my_matches)) {
@@ -1160,7 +1573,7 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 			index <- .mark_place(graphemes, main_char, printed)
 			if (is.na(index) || index <= 1L) next
 			# a break the finished print showed to be without need is not asked again
-			if (.early_break_off(main_row, main_char)) next
+			if (.search_early_break_off(main_row, main_char, early_off)) next
 			asker <- main_char
 			}
 			symbol_index <- index
@@ -1205,6 +1618,12 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 				nchar(ann$prefix_cont[main_row]), text_body_width)
 			if (!is.na(word_start)) {
 				index <- word_start
+			} else if (first > 1L && last < length(graphemes) && .grapheme_in_word(graphemes, first - 1L) && .grapheme_in_word(graphemes, last + 1L) &&
+			           # (a word wider than the line is the one word that is split in front of its mark)
+			           !.word_wider_than_line(graphemes, first, last, text_body_width - nchar(ann$prefix_cont[main_row]))) {
+				# the word with the marks inside begins its line already or is wider than the line: no break, a word is never
+				# cut between its marks (308_003 'coDI' + mark / mark + 'to,>' on two numbered lines)
+				next
 			} else if (!is.null(split) && split$closing > 0L) {
 				splits[[as.character(index)]] <- list(first = first, marks = split$graphemes)
 			}
@@ -1220,7 +1639,7 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 		# One break per pass: every break shifts everything behind it, so
 		# the remaining candidates have to be measured again.
 		if (isTRUE(one_per_row)) breaks <- breaks[length(breaks)]
-		.early_break_note(main_row, unlist(askers[as.character(breaks)]))
+		.search_early_break_note(main_row, unlist(askers[as.character(breaks)]))
 		for (position in breaks) {
 			split <- splits[[as.character(position)]]
 			if (!is.null(split)) {
@@ -1231,6 +1650,10 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 			# at the end of the previous line (user rule 2026-08-14).
 			if (position < length(graphemes) &&
 			    stringr::str_detect(graphemes[position + 1L], "^\\s$")) {
+				if (graphemes[position] %in% setdiff(anchor_chars, "[")) {
+					.MARK$edge_blanks <- union(.MARK$edge_blanks, paste(main_row, graphemes[position],
+						stringr::str_extract(paste(graphemes[-seq_len(position + 1L)], collapse = ""), "^[^\\s]{1,6}"), sep = "\u0001"))
+				}
 				graphemes <- graphemes[-(position + 1L)]
 			}
 			# a cluster of marks and '=' that already holds a break gets no second one
@@ -1300,6 +1723,14 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 		}
 	}
 	ann
+}
+
+.word_wider_than_line <- function(graphemes, first, last, room) {
+	start <- first
+	while (start > 1L && !.word_boundary_at(graphemes, start - 1L)) start <- start - 1L
+	end <- last
+	while (end < length(graphemes) && !.word_boundary_at(graphemes, end + 1L)) end <- end + 1L
+	end - start + 1L > room
 }
 
 # Where an early break goes when the mark cluster at `index` sits inside a
@@ -1759,6 +2190,8 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 	if (!(left %in% marks || left == ")") || !(right %in% marks || right == "(")) {
 		return(FALSE)
 	}
+	# a bracket that belongs to a word is no pause: 'aTRA:' + marks + '(S);' is one word (204_043)
+	if ((right == "(" && !.word_boundary_at(graphemes, p)) || (left == ")" && !.word_boundary_at(graphemes, p - 1L))) return(FALSE)
 	# marks inside a word belong to the word ("baJ|AN%|do." stays whole)
 	outer <- .run_outer_neighbours(graphemes, p, marks)
 	if (.grapheme_in_word(graphemes, outer[1]) &&
@@ -1783,7 +2216,7 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 	repeat {
 		if (q < 1L) break
 		if (graphemes[q] %in% marks) { q <- q - 1L; next }
-		if (graphemes[q] == ")") {
+		if (graphemes[q] == ")" && .word_boundary_at(graphemes, q)) {
 			opening <- which(graphemes[seq_len(q - 1L)] == "(")
 			if (length(opening) == 0L) break
 			q <- max(opening) - 1L
@@ -1795,7 +2228,7 @@ apply_main_break_hints <- function(ann, mm_matches, preliminary,
 	repeat {
 		if (s > count) break
 		if (graphemes[s] %in% marks) { s <- s + 1L; next }
-		if (graphemes[s] == "(") {
+		if (graphemes[s] == "(" && .word_boundary_at(graphemes, s)) {
 			closing <- which(graphemes[s:count] == ")")
 			if (length(closing) == 0L) break
 			s <- s + closing[1]
@@ -2132,7 +2565,7 @@ resolve_reference_main <- function(ann) {
 concatenate_mondada_rows <- function(ann, anchor_char_set,
                                      layer_seam = 0.08,
                                      pause_only = FALSE,
-                                     pause_line_limit = Inf) {
+                                     pause_line_limit = Inf, layer_join = TRUE) {
 	# pause_only (GAT exception, user decision 2026-08-17): ONLY verbal
 	# annotations consisting of nothing but pauses and annotation symbols
 	# are joined into one line; everything else keeps one line per
@@ -2144,6 +2577,13 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 	ann <- .seam_open_mark_supplied(ann, anchor_char_set)
 	if (isTRUE(pause_only)) ann <- .open_marks_to_next_line(ann, anchor_char_set)
 	pause_row <- if (isTRUE(pause_only)) rep(FALSE, nrow(ann)) else .mondada_turn_pause_rows(ann, anchor_char_set)
+	# pause rows that would stand directly after each other are ONE numbered row, whoever's tier they are typed on and
+	# with or without a gap between them, as long as nobody talks in between (user 28.12.2026: '(1.5) (1.5)')
+	pause_run <- .mondada_pause_runs(ann, pause_row)
+	ann$tierName <- pause_run$tier
+	# ... and the mark of an action that ENDS where the row of a pause meets a row of talk, typed once at the start of
+	# the second row, also ends the first (rule 3.4: a shared border at a line break stands twice)
+	if (any(pause_row)) ann <- .close_marks_at_row_end(ann, anchor_char_set, pause_row)
 	# the row of a pause is a line of its own like a line of gat: the mark of an action that begins with it, typed
 	# behind the talk before, begins that row (205_016 'tro.||' + '(0.1)|': the comma row stood under the talk)
 	if (any(pause_row)) ann <- .open_marks_to_next_line(ann, anchor_char_set, into = which(pause_row))
@@ -2156,7 +2596,7 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 		attr(ann, "main_fragment_starts") <- main_fragment_starts
 		return(ann)
 	}
-	seam_tolerance <- 0.02
+	seam_tolerance <- .MARK_SEAM
 	# Layer fragments use the merge-guard tolerance instead: a latch or a
 	# boundary within 0.08 s still denotes the same point (user comments
 	# 207_021 K0/K2, 2026-08-17); the verbal seam stays strict.
@@ -2191,10 +2631,30 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			seam_i <- if (ann$is_main[i]) seam_tolerance else layer_seam
 			if (pause_row[i] || pause_row[previous]) {
 				# the pause between two speakers stands on a row of its own; pauses of one such run stay together
-				join <- pause_row[i] && pause_row[previous] && gap <= seam_i
+				join <- pause_row[i] && pause_row[previous] && (gap <= seam_i || pause_run$follows[i])
 			} else if (!ann$is_main[i] && .pause_row_between(ann, pause_row, previous, i)) {
 				# a layer row does not run on across the row of such a pause: its two parts stand under two rows
 				join <- FALSE
+				# the upper part ends without its closing mark when the action was typed open up to the next one
+				# ('\u25a1...' before '\u25a1steps fwd'): it goes on into the pause row and says so (rule 4.2)
+				upper <- stringr::str_trim(ann$content[previous], side = "right")
+				open_part <- stringr::str_trim(fragment_rows[[previous]]$content[nrow(fragment_rows[[previous]])])
+				own_marks <- c(anchor_char_set, if (!is.na(ann$align_chars[previous])) strsplit(ann$align_chars[previous], "")[[1]])
+				# not where both parts stand under one run of pause rows, printed as one line: the action does not leave its line
+				# (205_005 '|.....|places RH on her right thigh|' under '|(0.2)|(0.1)')
+				pause_at <- function(t) which(pause_row & ann$is_main %in% TRUE & ann$startsec <= t + 0.02 & ann$endsec > t + 0.02)[1]
+				from_pause <- pause_at(ann$startsec[previous])
+				to_pause <- pause_at(ann$startsec[i])
+				one_run <- !is.na(from_pause) && !is.na(to_pause) && ann$tierName[from_pause] == ann$tierName[to_pause] &&
+					all(pause_row[ann$is_main %in% TRUE & ann$tierName == ann$tierName[from_pause] &
+						ann$startsec >= ann$startsec[from_pause] & ann$startsec <= ann$startsec[to_pause]])
+				if (gap <= layer_seam && !one_run && !.layer_is_plain(ann$align_chars[i], ann$align_mode[i]) && !(ann$align_mode[i] %in% "point") && nzchar(upper) &&
+				    stringr::str_sub(open_part, 1L, 1L) %in% own_marks && sum(helper_text_graphemes_split(open_part) %in% own_marks) == 1L &&
+				    !(stringr::str_sub(upper, -1L) %in% c(anchor_char_set, ">"))) {
+					ann$content[previous] <- paste0(upper, "->")
+					last_fragment <- nrow(fragment_rows[[previous]])
+					fragment_rows[[previous]]$content[last_fragment] <- paste0(stringr::str_trim(fragment_rows[[previous]]$content[last_fragment], side = "right"), "->")
+				}
 			} else if (ann$is_main[i] && !is.null(ann$number_lines) &&
 			    !identical(isTRUE(ann$number_lines[i]),
 			               isTRUE(ann$number_lines[previous]))) {
@@ -2210,8 +2670,29 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			     (ann$is_main[i] && (!is_pause_only(ann$content[i]) ||
 			     !is_pause_only(ann$content[previous]))))) {
 				join <- FALSE
+			} else if (isTRUE(pause_only) && !ann$is_main[i] && !isTRUE(layer_join)) {
+				# the interface for the validation answers per annotation (helper_layout_symbol_matches())
+				join <- FALSE
 			} else if (isTRUE(pause_only) && !ann$is_main[i]) {
 				join <- !any(ann$is_main & ann$startsec > ann$startsec[previous] + 0.02 & ann$startsec <= ann$startsec[i] + 0.02)
+				# Both actions typed with their marks, and a verbal annotation that begins just behind the second (within the
+				# tolerance of the tier) opens with the mark of the tier: that mark begins the second action, which stands
+				# under that line ("+...+" ends at "ij?+#", "+squeezes+" begins at "#+(0.2)")
+				behind <- which(ann$is_main & ann$startsec > ann$startsec[i] + 0.02 & ann$startsec <= ann$startsec[i] + min(seam_i, 0.1))
+				if (join && length(behind) > 0L && !is.na(ann$align_chars[i])) {
+					chars <- helper_text_graphemes_split(ann$align_chars[i])
+					upper <- stringr::str_trim(ann$content[previous])
+					lower <- stringr::str_trim(ann$content[i])
+					head <- stringr::str_extract(stringr::str_trim(ann$content[behind]), "^[^\\p{L}\\p{N}\\s(<\\[]+")
+					mark <- stringr::str_sub(lower, 1L, 1L)
+					if (mark %in% chars && identical(stringr::str_sub(upper, -1L), mark) && any(!is.na(head) & stringr::str_detect(head, stringr::fixed(mark)))) join <- FALSE
+				}
+				# ... and only while the joined row fits one line, as a run of pauses does: a row that wraps tears its second
+				# description ('\u00b0turns upper body to the left\u00b0 \u2022gazes over her shoulder' / 'at StuL\u2022', 203_023). Before
+				# the talk begins nothing is joined across a gap: each chain of actions starts its row (1803_001)
+				inside <- any(ann$is_main & ann$startsec <= ann$startsec[previous] + 0.02 & ann$endsec > ann$startsec[previous])
+				join <- join && (inside || gap <= seam_i) &&
+					nchar(ann$content[previous]) + 1L + nchar(ann$content[i]) <= pause_line_limit - nchar(ann$prefix_first[i])
 			} else if (isTRUE(pause_only) && ann$is_main[i]) {
 				# pause runs join unless a NON-pause main starts in the gap
 				turn_break <- any(ann$is_main &
@@ -2233,12 +2714,22 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 				# it joins within the turn of its own speaker - a main row
 				# of ANOTHER speaker starting in the gap ends the joined row
 				base_of <- function(x) tolower(sub("#.*$", "", x))
+				# the verbal tier may carry a name behind the speaker ('TeaF-Chiara' with 'teaf#trans-en'): without it the
+				# row starts were not found and a translation ran on under the turn before (801_010_21)
+				starts_of <- function(b) {
+					keys <- names(main_row_starts)
+					unlist(main_row_starts[keys == b | stringr::str_starts(keys, stringr::fixed(paste0(b, "-")))], use.names = FALSE)
+				}
 				join <- isTRUE(ann$join[i]) &&
 					!any(ann$is_main & base_of(ann$tierName) != base_of(tier) &
 					     ann$startsec > ann$endsec[previous] &
 					     ann$startsec < ann$startsec[i]) &&
-					!any(main_row_starts[[base_of(tier)]] > ann$startsec[previous] + seam_tolerance &
-					     main_row_starts[[base_of(tier)]] <= ann$startsec[i] + seam_tolerance)
+					!any(starts_of(base_of(tier)) > ann$startsec[previous] + seam_tolerance &
+					     starts_of(base_of(tier)) <= ann$startsec[i] + seam_tolerance)
+			} else if (ann$is_main[i] && !isTRUE(pause_only) && .other_row_began(ann, keep, pause_row, previous, i, anchor_char_set)) {
+				# another speaker began a row of his own while this row ran: the row ends at the next border of its annotations,
+				# or the other's row stands behind all of it, after talk that began later (nccsp05_005 'joder pero')
+				join <- FALSE
 			} else if (gap <= seam_i) {
 				join <- TRUE
 			} else if (ann$is_main[i]) {
@@ -2246,7 +2737,11 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 				# back-channel '[si;]' inside the other's turn was joined with the own next turn, and the other's second line
 				# stood nine lines below its first (1201_007; lines follow time as in Mondada 2018, extract 3).
 				other <- ann$is_main & ann$tierName != tier
-				turn_break <- any(other & ann$startsec > ann$endsec[previous] & ann$startsec < ann$startsec[i]) ||
+				# the row of a pause between two speakers ends the turn it falls into: joined across it, the turn was printed
+				# whole and the pause row behind talk that began later (205_024 '(0.7)' after '[ES-]')
+				turn_break <- any(pause_row & ann$tierName != tier & ann$startsec >= ann$endsec[previous] - seam_tolerance &
+						ann$startsec < ann$startsec[i] - seam_tolerance) ||
+					any(other & ann$startsec > ann$endsec[previous] & ann$startsec < ann$startsec[i]) ||
 					any(other & ann$startsec <= ann$endsec[previous] & ann$endsec > ann$endsec[previous] + min(layer_seam, 0.2) &
 					    ann$startsec < ann$startsec[i] & ann$endsec <= ann$startsec[i] + min(layer_seam, 0.2) & !vapply(ann$content, is_pause_only, logical(1)))
 				# An annotation that opens with an overlap bracket answers the talk
@@ -2343,6 +2838,8 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			# needs it on both sides then. Reducing here (and not after
 			# rendering) matters: otherwise the wrap decision is made on a
 			# line that is one character too long (user rule 2026-08-14).
+			# pauses that do not touch stay apart by a blank
+			if (pause_row[i] && pause_row[previous] && gap > seam_tolerance) separator <- " "
 			next_content <- ann$content[i]
 			if (identical(separator, "") &&
 			    length(previous_g) > 0 && length(next_g) > 0 &&
@@ -2388,7 +2885,7 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			# (user rule 2026-12-01).
 			if (isTRUE(ann$is_main[i]) && !is.null(ann$pause_only) &&
 			    !is.null(ann$sigle) && !is.null(ann$sigle_start)) {
-				if (isTRUE(ann$pause_only[previous]) && !isTRUE(ann$pause_only[i])) {
+				if (isTRUE(ann$pause_only[previous]) && !isTRUE(ann$pause_only[i]) && !isTRUE(pause_row[i])) {
 					ann$sigle[previous] <- ann$sigle[i]
 					ann$prefix_first[previous] <- paste0(
 						substr(ann$prefix_first[previous], 1L,
@@ -2998,6 +3495,9 @@ apply_indent_alignment <- function(ann, report, anchor_chars,
 			if (main_line > length(main_lines)) next
 			# the row of a pause between two turns begins at the left edge like the turns around it (user 27.12.2026)
 			if (isTRUE(ann$turn_pause[main_row])) next
+			# ... and so does the line that begins a turn with its speaker: a line stands in only under an overlap
+			# (user 27.12.2026; 706_002 'Tea:   +%y CIErro?' stood two columns in)
+			if (main_line == 1L && !is.null(ann$sigle) && !is.na(ann$sigle[main_row]) && nzchar(stringr::str_trim(ann$sigle[main_row]))) next
 			# the format has priority over the fill of one mark: no shift beyond the edge
 			if (length(helper_text_graphemes_split(main_lines[main_line])) + fill_width > text_body_width) next
 			# ... nor a layer line under that verbal line: a description that ends in the last column stood two
@@ -3257,7 +3757,7 @@ apply_indent_alignment <- function(ann, report, anchor_chars,
 # Only the first such place of a row is changed; the caller measures again.
 apply_plain_room <- function(ann, measured, ref_main, text_body_width,
                              mm_matches = NULL, anchor_chars = character(0), closing_first = FALSE,
-                             rect_off = character(0)) {
+                             rect_off = character(0), mondada = FALSE) {
 	plain <- which(!ann$is_main & ann$join %in% TRUE & !is.na(ref_main) &
 	               vapply(seq_len(nrow(ann)), function(j) {
 	               	.layer_is_plain(ann$align_chars[j], ann$align_mode[j])
@@ -3267,7 +3767,7 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 		key <- .row_memo_key("room", .row_memo_fields(ann, c(main_row, which(ref_main %in% main_row))),
 			measured[[main_row]]$lines, text_body_width,
 			if (is.null(mm_matches)) NULL else mm_matches[mm_matches$main_row %in% main_row, , drop = FALSE],
-			.MARK$folded, anchor_chars, closing_first, rect_off)
+			.MARK$folded, anchor_chars, closing_first, rect_off, mondada = mondada)
 		kept <- .LAYOUT_ROW_MEMO[[key]]
 		if (is.null(kept)) {
 			kept <- .row_memo_keep(key, .plain_room_row(main_row, plain, ann, measured, ref_main, text_body_width,
@@ -3325,6 +3825,12 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 				if (is.finite(limit)) {
 					asked_sign <- .rect_sign_lines(utterances)[utterance]
 					sp <- spans[[utterance]]
+					# behind a rectangle a sign asked for, the part keeps one blank from it (a turn without descriptions came
+					# past the same check below: "perfect" stood a row lower, under the rectangle of "vos queres LIder,", 203_047)
+					if (identical(previous_line, line) && previous_end + 1L > col - 1L && nrow(sp) > 0L) {
+						change <- list(kind = "pad", utterance = utterance, n = previous_end + 1L - (col - 1L))
+						break
+					}
 					if (!(!is.na(asked_sign) && asked_sign >= 2L) && nrow(sp) > 0L &&
 							!.row_has_descriptions(ann, ref_main, main_row)) {
 						k <- nrow(sp)
@@ -3499,20 +4005,86 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 	})
 }
 
+# The words of a plain text; a comment in double parentheses stays one piece.
+.plain_text_units <- function(text) {
+	words <- strsplit(text, " ", fixed = TRUE)[[1]]
+	open <- cumsum(stringr::str_count(words, stringr::fixed("(("))) - cumsum(stringr::str_count(words, stringr::fixed("))")))
+	if (!any(open > 0L)) return(words)
+	group <- cumsum(c(TRUE, open[-length(open)] <= 0L))
+	unname(vapply(split(words, group), paste, character(1), collapse = " "))
+}
+
+# How much of the original stands on each printed line of an utterance (spans of .utterance_spans()): its letters,
+# pauses left out. Tokens would count 'beBIEN[do-]=[SAbes;' or 'va_a' as one word.
+.utterance_line_words <- function(lines, spans) {
+	if (nrow(spans) < 2L) return(NULL)
+	vapply(seq_len(nrow(spans)), function(j) {
+		part <- stringr::str_sub(lines[spans$line[j]], spans$first[j], spans$last[j])
+		part <- stringr::str_remove_all(part, "\\((?:[0-9.]+|[.\\-]{1,3})\\)|<<[^>]*>|\\(\\([^)]*\\)\\)")
+		max(1L, stringr::str_count(part, "\\p{L}"))
+	}, integer(1))
+}
+
+# The words of the original on each printed line of an utterance: what stands between blanks and holds a letter,
+# pauses and comments left out. For a gloss, which has one word for each of them.
+.utterance_line_tokens <- function(lines, spans) {
+	if (nrow(spans) < 2L) return(NULL)
+	vapply(seq_len(nrow(spans)), function(j) {
+		part <- stringr::str_sub(lines[spans$line[j]], spans$first[j], spans$last[j])
+		part <- stringr::str_remove_all(part, "\\((?:[0-9.]+|[.\\-]{1,3})\\)|<<[^>]*>|\\(\\([^)]*\\)\\)")
+		tokens <- stringr::str_split(stringr::str_squish(part), " ")[[1]]
+		sum(stringr::str_detect(tokens, "\\p{L}"))
+	}, integer(1))
+}
+
+# What divides a plain text over the printed lines of its annotation: for a gloss with as many words as the
+# original the words on each line (exact), else the letters on each line (a share).
+.plain_line_counts <- function(text, lines, spans, wordwise) {
+	if (isTRUE(wordwise)) {
+		tokens <- .utterance_line_tokens(lines, spans)
+		if (!is.null(tokens) && sum(tokens) == length(.plain_text_units(text))) return(list(counts = tokens, exact = TRUE))
+	}
+	list(counts = .utterance_line_words(lines, spans), exact = FALSE)
+}
+
 # One row of the text under each line of the utterance; on its last line the
 # rest, bounded by the next utterance. `over`: columns the rest lacks there.
-.plain_by_line_pieces <- function(text, spans, follow_col, limit, own_pad, head_shift = 0L) {
-	words <- strsplit(text, " ", fixed = TRUE)[[1]]
+.plain_by_line_pieces <- function(text, spans, follow_col, limit, own_pad, head_shift = 0L, counts = NULL, exact = FALSE) {
+	words <- .plain_text_units(text)
 	pieces <- list()
 	k <- nrow(spans)
 	over <- 0L
+	# words a line may take: by the share of the original words printed on it (user 28.12.2026: 5 of 8 original words
+	# on line 1 - about 5/8 of the words of the translation under it), none empty while words are left
+	share <- rep(length(words), k)
+	if (!is.null(counts) && length(counts) == k && k > 1L && sum(counts) > 0L) {
+		total <- length(words)
+		upto <- as.integer(floor(total * cumsum(counts) / sum(counts) + 0.5))
+		upto <- pmin(pmax(upto, seq_len(k)), total - (k - seq_len(k)))
+		upto <- pmax(cummax(upto), pmin(seq_len(k), total))
+		share <- diff(c(0L, upto))
+	}
+	# a gloss is word by word: with as many words as the original each line gets the words of its own words, on as
+	# many rows as they need (the share by letters put 'comp go.2sg.prs.sbjv towards' under 'atr\u00c1s.', 203_047)
+	exact <- isTRUE(exact) && !is.null(counts) && length(counts) == k && k > 1L && sum(counts) == length(words)
+	if (exact) share <- as.integer(counts)
 	for (j in seq_len(k)) {
 		col <- max(spans$first[j] - (if (j == 1L) head_shift else 0L), own_pad + 1L)
+		if (exact && j < k) {
+			if (share[j] < 1L) next
+			mine <- words[seq_len(share[j])]
+			words <- words[-seq_len(share[j])]
+			room <- max(limit - col + 1L, max(nchar(mine)))
+			if (col + room - 1L > limit) col <- max(own_pad + 1L, limit - room + 1L)
+			pieces[[length(pieces) + 1L]] <- list(line = spans$line[j], col = col, chunks = .plain_part_chunks(paste(mine, collapse = " "), room))
+			if (length(words) == 0L) break
+			next
+		}
 		if (j < k) {
 			room <- limit - col + 1L
 			n <- 0L
 			used <- 0L
-			while (n < length(words) && used + (n > 0L) + nchar(words[n + 1L]) <= room) {
+			while (n < min(length(words), share[j]) && used + (n > 0L) + nchar(words[n + 1L]) <= room) {
 				used <- used + (n > 0L) + nchar(words[n + 1L])
 				n <- n + 1L
 			}
@@ -3730,7 +4302,7 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 }
 
 .plain_start_lines_set <- function(ann, i, ref_main, rendered_cache, width, single = FALSE,
-                                   rect_off = character(0)) {
+                                   rect_off = character(0), divide = TRUE) {
 	if (isTRUE(ann$is_main[i]) || !isTRUE(ann$join[i]) || is.null(ann$fragments)) return(NULL)
 	if (!.layer_is_plain(ann$align_chars[i], ann$align_mode[i])) return(NULL)
 	parts <- ann$fragments[[i]]
@@ -3769,10 +4341,18 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 		                               nchar(ann$prefix_cont[main_row]),
 		                               off = (turn_off & !over) | !drawn |
 		                               	(.rect_sign_only(ann, i) & !(.rect_sign_lines(utterances) >= 2L) %in% TRUE),
-		                               keep = keep))
+		                               keep = keep,
+		                               wordwise = stringr::str_detect(stringr::str_to_lower(ann$tierName[i]), "#gloss") %in% TRUE))
 	}
 	lines <- character(0)
 	targets <- integer(0)
+	# (turns with descriptions come here: the text of an annotation printed on several lines is divided like in
+	# .plain_start_lines_rect_set(), user 28.12.2026)
+	# (a tier of glosses is known by its name: the engine is told no kind of a plain layer)
+	wordwise <- stringr::str_detect(stringr::str_to_lower(ann$tierName[i]), "#gloss") %in% TRUE
+	line_spans <- if (isTRUE(divide) && isTRUE(single) && is.finite(limit))
+		.utterance_spans(cache$lines, utterances, nchar(ann$prefix_cont[main_row]), starts) else NULL
+	divided <- FALSE
 	open_line <- NULL
 	open_target <- NA_integer_
 	close_line <- function() {
@@ -3795,6 +4375,31 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 			col <- own_pad + 1L
 		}
 		col <- max(col, own_pad + 1L)
+		sp <- if (is.null(line_spans) || is.na(starts$line[utterance])) NULL else line_spans[[utterance]]
+		if (!is.null(sp) && nrow(sp) > 1L) {
+			v <- which(starts$line == sp$line[nrow(sp)] & starts$col > sp$first[nrow(sp)])
+			v <- intersect(v, .parts_utterances(parts, utterances))
+			by <- .plain_line_counts(text, cache$lines, sp, wordwise)
+			set <- .plain_by_line_pieces(text, sp, if (length(v) > 0L) min(starts$col[v]) else NA_integer_, limit, own_pad,
+			                             head_shift = starts$shift[utterance], counts = by$counts, exact = by$exact)
+			if (set$over == 0L && length(set$pieces) > 1L) {
+				divided <- TRUE
+				for (piece in set$pieces) {
+					if (!is.null(open_line) && (!identical(open_target, piece$line) || nchar(open_line) + 1L > piece$col - 1L)) close_line()
+					if (is.null(open_line)) {
+						open_line <- prefix
+						open_target <- piece$line
+					}
+					open_line <- paste0(open_line, strrep(" ", piece$col - 1L - nchar(open_line)), piece$chunks[1])
+					if (length(piece$chunks) > 1L) {
+						close_line()
+						lines <- c(lines, paste0(prefix, strrep(" ", piece$col - 1L - own_pad), piece$chunks[-1]))
+						targets <- c(targets, rep(piece$line, length(piece$chunks) - 1L))
+					}
+				}
+				next
+			}
+		}
 		# An utterance that begins near the right edge (after an overlap
 		# shift) and cannot begin a new line: with less than half a line
 		# behind its start the part moves to the left until it fits, instead
@@ -3824,6 +4429,8 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 	}
 	close_line()
 	if (length(lines) == 0L) return(NULL)
+	# (the rows before the division: .print_height())
+	if (divided) attr(targets, "height") <- length(.plain_start_lines_set(ann, i, ref_main, rendered_cache, width, single, rect_off, divide = FALSE)$lines)
 	list(lines = lines, targets = targets)
 }
 
@@ -3838,12 +4445,28 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 # The lines of a joined plain row with rectangles: every part is placed by
 # .plain_rect_part(); row k of the parts of one printed line share a row, and
 # a part starts as high as all its rows stay clear of the parts before it.
-.plain_start_lines_rect <- function(parts, utterances, cache_lines, starts, prefix, limit,
-                                    pad_main, off, keep = FALSE) {
+.plain_start_lines_rect <- function(parts, utterances, cache_lines, starts, prefix, limit, pad_main, off, keep = FALSE, wordwise = FALSE) {
+	out <- .plain_start_lines_rect_set(parts, utterances, cache_lines, starts, prefix, limit, pad_main, off, keep = keep, wordwise = wordwise)
+	if (is.null(out)) return(NULL)
+	# the rows the row had with its lines filled: the searches compare the height of two prints with that number
+	if (isTRUE(out$divided)) {
+		filled <- .plain_start_lines_rect_set(parts, utterances, cache_lines, starts, prefix, limit, pad_main, off, keep = keep, divide = FALSE)
+		attr(out$targets, "height") <- length(filled$lines)
+	}
+	out$divided <- NULL
+	out
+}
+
+.plain_start_lines_rect_set <- function(parts, utterances, cache_lines, starts, prefix, limit,
+                                    pad_main, off, keep = FALSE, divide = TRUE, wordwise = FALSE) {
+	divided <- FALSE
 	own_pad <- nchar(prefix)
 	ends <- .fragment_text_ends(cache_lines, utterances, pad_main)
 	edges <- .plain_part_edges(cache_lines, utterances, starts, pad_main, limit)
 	spans <- .utterance_spans(cache_lines, utterances, pad_main, starts)
+	# (a turn with descriptions keeps its texts in their rectangles; its gloss goes word by word under its lines all the same)
+	by_words <- function(u, text) isTRUE(divide) && isTRUE(wordwise) && !is.na(starts$line[u]) && nrow(spans[[u]]) > 1L &&
+		.plain_line_counts(text, cache_lines, spans[[u]], TRUE)$exact
 	grid <- list()
 	order_targets <- integer(0)
 	open_target <- NA_integer_
@@ -3872,14 +4495,18 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 			right <- min(limit, max(.utterance_end_col(cache_lines, utterances, utterance, target, pad_main, col),
 			                        col + .plain_rect_width(text, asked) - 1L))
 		}
-		if (!forced && !keep && !is.na(starts$line[utterance]) && nrow(spans[[utterance]]) > 0L) {
+		if (!forced && (!keep || by_words(utterance, text)) && !is.na(starts$line[utterance]) && nrow(spans[[utterance]]) > 0L) {
 			sp <- spans[[utterance]]
 			last_line <- sp$line[nrow(sp)]
 			v <- which(starts$line == last_line & starts$col > sp$first[nrow(sp)])
 			v <- intersect(v, .parts_utterances(parts, utterances))
 			follow_col <- if (length(v) > 0L) min(starts$col[v]) else NA_integer_
-			for (piece in .plain_by_line_pieces(text, sp, follow_col, limit, own_pad,
-			                                    head_shift = starts$shift[utterance])$pieces) {
+			by <- .plain_line_counts(text, cache_lines, sp, wordwise)
+			set <- .plain_by_line_pieces(text, sp, follow_col, limit, own_pad, head_shift = starts$shift[utterance],
+			                             counts = if (divide) by$counts else NULL, exact = divide && by$exact)
+			# the last part would run under the next annotation: the lines are filled as far as they go instead
+			if (set$over > 0L) set <- .plain_by_line_pieces(text, sp, follow_col, limit, own_pad, head_shift = starts$shift[utterance]) else if (divide) divided <- TRUE
+			for (piece in set$pieces) {
 				key <- as.character(piece$line)
 				rows <- grid[[key]]
 				if (is.null(rows)) {
@@ -3924,7 +4551,7 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 	lines <- unlist(lapply(order_targets, function(t) grid[[as.character(t)]]), use.names = FALSE)
 	targets <- unlist(lapply(order_targets, function(t) rep(t, length(grid[[as.character(t)]]))),
 	                  use.names = FALSE)
-	list(lines = lines, targets = targets)
+	list(lines = lines, targets = targets, divided = divided)
 }
 
 # The fragment a row starts with: its times, its text and what a rectangle
@@ -4742,15 +5369,33 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 	child_occurrence <- integer(0)
 	pairs <- attr(result, "bracket_pairs")
 	if (isTRUE(embed_overlaps) && !is.null(pairs) && nrow(pairs) > 0) {
-		for (p in seq_len(nrow(pairs))) {
-			ci <- pairs$j_row[p]
-			pa <- pairs$i_row[p]
-			if (ci == pa || pa > ci) next
-			if (!isTRUE(result$is_main[ci]) || !isTRUE(result$is_main[pa])) next
-			key <- as.character(ci)
-			if (key %in% names(child_parent)) next
-			child_parent[key] <- pa
-			child_occurrence[key] <- pairs$i_occurrence[p]
+		# A follower stands under the row with the partner of its FIRST bracket (its later
+		# brackets may pair with other rows). Exception: a follower that has followers of its
+		# own is not put between the printed lines of a parent - its whole chain would stand
+		# there and push the rest of the parent's annotation far down. Such a follower keeps
+		# the parent of the first pair in table order.
+		parent_of <- function(order_p) {
+			parent <- integer(0)
+			occurrence <- integer(0)
+			for (p in order_p) {
+				ci <- pairs$j_row[p]
+				pa <- pairs$i_row[p]
+				if (ci == pa || pa > ci) next
+				if (!isTRUE(result$is_main[ci]) || !isTRUE(result$is_main[pa])) next
+				key <- as.character(ci)
+				if (key %in% names(parent)) next
+				parent[key] <- pa
+				occurrence[key] <- pairs$i_occurrence[p]
+			}
+			list(parent = parent, occurrence = occurrence)
+		}
+		by_table <- parent_of(seq_len(nrow(pairs)))
+		by_first <- parent_of(order(pairs$j_row, pairs$j_occurrence))
+		for (key in names(by_table$parent)) {
+			one_line <- length(result$rendered_lines[[by_first$parent[[key]]]]) == 1L
+			from <- if (one_line || !(as.integer(key) %in% by_first$parent)) by_first else by_table
+			child_parent[key] <- from$parent[[key]]
+			child_occurrence[key] <- from$occurrence[[key]]
 		}
 	}
 	seg_children <- list()
@@ -4997,7 +5642,11 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 						# the mark stands in the column of its verbal mark: where the fill already reaches that column, the last
 						# fill sign gives way (205_016: 'tro.|' and '.....' ended in one column)
 						at <- nchar(lines_row[li]); above <- if (asg[li] >= 1L && asg[li] <= length(main_lines)) main_lines[asg[li]] else ""
-						lines_row[li] <- if (identical(stringr::str_sub(above, at, at), mark)) paste0(stringr::str_sub(lines_row[li], 1L, at - 1L), mark) else paste0(lines_row[li], mark)
+						lines_row[li] <- if (identical(stringr::str_sub(above, at, at), mark)) {
+							paste0(stringr::str_sub(lines_row[li], 1L, at - 1L), mark)
+						} else {
+							paste0(lines_row[li], mark)
+						}
 					}
 				}
 				result$rendered_lines[[row]] <- lines_row
@@ -5673,7 +6322,7 @@ helper_text_graphemes_split <- function(text) {
 	result
 }
 
-tokenize_content <- function(text, whole = Inf, first_room = whole) {
+tokenize_content <- function(text, whole = Inf, first_room = whole, mondada = FALSE) {
 	# no printed line begins with '_': it stays with the element before the break (user 25.12.2026)
 	text <- stringr::str_replace_all(text, paste0(HARD_BREAK_CHAR, "(_+)"), paste0("\\1", HARD_BREAK_CHAR))
 	graphemes <- helper_text_graphemes_split(text)
@@ -5740,6 +6389,21 @@ tokenize_content <- function(text, whole = Inf, first_room = whole) {
 		}
 	}
 	tokens <- glued
+	# the pause typed at the end of the talk stays in its line: alone on the last printed line it read as a pause
+	# between two turns ('iba LENto.' / '(0.5)', 307_016); the word in front of it goes down with it
+	count <- length(tokens)
+	# (mondada only: there a line of nothing but a pause is the row of a pause. In gat the second line of an annotation has
+	# no number, the pause alone reads as its end, and the word taken down tore 'primEr' / 'MUNdo;> (.)')
+	if (isTRUE(mondada) && count >= 3L && identical(tokens[[count]]$type, "word") && identical(tokens[[count - 1L]]$type, "space") &&
+	    identical(tokens[[count - 2L]]$type, "word") &&
+	    stringr::str_detect(paste(tokens[[count]]$graphemes, collapse = ""),
+		    "^[^\\p{L}\\p{N}(\\[\\]]*\\((?:\\.|-{1,3}|[0-9]+(?:[.,][0-9]+)?)\\)[^\\p{L}\\p{N}(\\[\\]]*$") &&
+	    any(stringr::str_detect(tokens[[count - 2L]]$graphemes, "^\\p{L}$")) &&
+	    length(tokens[[count - 2L]]$graphemes) + length(tokens[[count - 1L]]$graphemes) + length(tokens[[count]]$graphemes) <= whole) {
+		tokens[[count - 2L]] <- list(type = "word", graphemes = c(tokens[[count - 2L]]$graphemes, tokens[[count - 1L]]$graphemes, tokens[[count]]$graphemes))
+		tokens[[count]] <- NULL
+		tokens[[count - 1L]] <- NULL
+	}
 	# GAT latching "=" is a legal break point: the line may end on "=" and
 	# the next one starts with the matching "=" (user rule 2026-08-14).
 	# The "=" stays with the left part, so no space appears at the break.
@@ -5762,6 +6426,17 @@ tokenize_content <- function(text, whole = Inf, first_room = whole) {
 		blank_at <- cummax(ifelse(token$graphemes == " ", seq_along(token$graphemes), 0L))
 		inside <- cumsum(token$graphemes == "[") - cumsum(token$graphemes == "]") > 0L & token$graphemes == "_" & blank_at < open_at
 		if (any(token$graphemes == "]")) cuts <- cuts[!inside[cuts]]
+		# a breath joined with '_' is no word of a compound: 'des_h\u00b0' and '\u00b0hh_\u00b0t_\u00b0h' stay whole (201_002, nccsp06_002)
+		if (length(cuts) > 0L) {
+			piece <- cumsum(c(0L, utils::head(token$graphemes == "_", -1L)))
+			breath <- vapply(split(token$graphemes, piece), function(g) {
+				letters <- g[stringr::str_detect(g, "^\\p{L}$")]
+				"\u00b0" %in% g && length(letters) > 0L && all(letters %in% c("h", "t", "m"))
+			}, logical(1))
+			at_underscore <- token$graphemes[cuts] == "_"
+			beside <- breath[piece[cuts] + 1L] | breath[pmin(piece[cuts] + 2L, length(breath))]
+			cuts <- cuts[!(at_underscore & beside)]
+		}
 		if (length(cuts) == 0) {
 			split_tokens[[length(split_tokens) + 1]] <- token
 			next
@@ -5861,16 +6536,13 @@ tokenize_content <- function(text, whole = Inf, first_room = whole) {
 			       graphemes[word_start - 1L] != " ") {
 				word_start <- word_start - 1L
 			}
-			# the first word of a line keeps the line start: the fill stays in front of the mark (210_004 line 17)
-			if (word_start == prefix_width + 1L) next
 			word <- graphemes[word_start:word_end]
 			if (any(word %in% c(mark_chars, "[", "]"))) next
 			cluster_end <- at
 			while (cluster_end < n && is_mark[cluster_end + 1L]) {
 				cluster_end <- cluster_end + 1L
 			}
-			if (cluster_end >= n ||
-			    all(graphemes[(cluster_end + 1L):n] %in% c(" ", "="))) next
+			# (also at the end of the line: a typed mark never leaves its word, user 27.12.2026 - 'aMIga;|=')
 			graphemes[word_start:(at - 1L)] <- c(
 				rep(" ", at - blank_start), word)
 			changed <- TRUE
@@ -5977,6 +6649,9 @@ tokenize_content <- function(text, whole = Inf, first_room = whole) {
                                         target_col = integer(0), placed_col = integer(0),
                                         degraded = logical(0), note = character(0))
 
+# Every pass of a call prints all rows again, most of them from the same text and anchors (the last step of a
+# pass took a sixth of the time of 58 prints, 28.12.2026). The work reads its arguments, the mode the tokens end
+# by and one option, which does not change within a call.
 render_annotation_tokens <- function(text, anchors, width, prefix_first,
                                      prefix_cont, arrow_mode, pair_mode,
                                      start_col = NULL, lead_allowed = FALSE,
@@ -5984,7 +6659,33 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
                                      min_description = 10L,
                                      continuation_arrow = 2L,
                                      rect_directives = NULL,
-                                     latch_reserve = FALSE) {
+                                     latch_reserve = FALSE, mondada = FALSE) {
+	work <- function() {
+		.render_annotation_tokens_work(text, anchors, width, prefix_first, prefix_cont, arrow_mode, pair_mode,
+			start_col = start_col, lead_allowed = lead_allowed, lead_force = lead_force,
+			min_description = min_description, continuation_arrow = continuation_arrow,
+			rect_directives = rect_directives, latch_reserve = latch_reserve, mondada = mondada)
+	}
+	memo <- .PASS$memo
+	if (is.null(memo)) return(work())
+	key <- paste0("tokens", digest::digest(list(text, anchors, width, prefix_first, prefix_cont, arrow_mode, pair_mode,
+		start_col, lead_allowed, lead_force, min_description, continuation_arrow, rect_directives, latch_reserve,
+		mondada), algo = "md5"))
+	kept <- memo[[key]]
+	if (!is.null(kept)) return(kept)
+	kept <- work()
+	assign(key, kept, envir = memo)
+	kept
+}
+
+.render_annotation_tokens_work <- function(text, anchors, width, prefix_first,
+                                     prefix_cont, arrow_mode, pair_mode,
+                                     start_col = NULL, lead_allowed = FALSE,
+                                     lead_force = FALSE,
+                                     min_description = 10L,
+                                     continuation_arrow = 2L,
+                                     rect_directives = NULL,
+                                     latch_reserve = FALSE, mondada = FALSE) {
 	rect_option <- as.integer(getOption("act.layout.rectangle.max.lines", 1L))
 	# the first bracket of a row set below its counterpart begins at that column
 	bracket_at <- if (!is.null(anchors) && nrow(anchors) > 0 && all(c("char", "target_col") %in% names(anchors))) {
@@ -5993,7 +6694,7 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
 		numeric(0)
 	}
 	tokens <- tokenize_content(text, whole = width - nchar(prefix_cont),
-	                           first_room = if (length(bracket_at) > 0) width - bracket_at[1] + 2L else width - nchar(prefix_cont))
+	                           first_room = if (length(bracket_at) > 0) width - bracket_at[1] + 2L else width - nchar(prefix_cont), mondada = mondada)
 	prefix_first_g <- helper_text_graphemes_split(prefix_first)
 	if (!is.null(start_col) && start_col > length(prefix_first_g) + 1L) {
 		prefix_first_g <- c(prefix_first_g,
@@ -7131,7 +7832,8 @@ close_bracket_position <- function(text, open_occurrence, lines) {
 	length(lines) > 1L && any(stringr::str_detect(lines[-length(lines)], "\\[\\s*$"))
 }
 
-.partner_room_break <- function(ann, i, specs, rendered_lines, text_given, width, tried, forced = FALSE, depth = 0L, marks = character(0), bracket = NA_integer_) {
+.partner_room_break <- function(ann, i, specs, rendered_lines, text_given, width, tried, forced = FALSE, depth = 0L,
+                                marks = character(0), bracket = NA_integer_, mondada = FALSE) {
 	anchors <- specs[[i]]
 	if (!is.finite(width) || is.null(anchors) || nrow(anchors) == 0L) return(NULL)
 	text <- stringr::str_trim(ann$text[i])
@@ -7145,7 +7847,7 @@ close_bracket_position <- function(text, open_occurrence, lines) {
 		torn_line <- if (is.na(wide_line)) which(stringr::str_detect(lines_own, "\\[\\s*$"))[1] else NA_integer_
 		if (is.na(wide_line) && !is.na(torn_line)) {
 			return(.partner_room_break(ann, i, specs, rendered_lines, text_given, width, tried, marks = marks,
-				bracket = sum(stringr::str_count(lines_own[seq_len(torn_line)], stringr::fixed("[")))))
+				bracket = sum(stringr::str_count(lines_own[seq_len(torn_line)], stringr::fixed("["))), mondada = mondada))
 		}
 		if (is.na(wide_line)) return(NULL)
 		heading <- if (startsWith(stringr::str_trim(substring(lines_own[wide_line], nchar(ann$prefix_cont[i]) + 1L)), "[")) {
@@ -7154,7 +7856,7 @@ close_bracket_position <- function(text, open_occurrence, lines) {
 			integer(0)
 		}
 		for (candidate in unique(c(1L, heading))) {
-			back <- .partner_room_break(ann, i, specs, rendered_lines, text_given, width, tried, marks = marks, bracket = candidate)
+			back <- .partner_room_break(ann, i, specs, rendered_lines, text_given, width, tried, marks = marks, bracket = candidate, mondada = mondada)
 			if (!is.null(back)) return(back)
 		}
 		return(NULL)
@@ -7170,7 +7872,7 @@ close_bracket_position <- function(text, open_occurrence, lines) {
 	hit <- which(anchors$char == "[" & anchors$occurrence == bracket & !is.na(anchors$target_col) & !is.na(anchors$source_row))
 	if (length(hit) != 1L) return(NULL)
 	prefix_len <- nchar(ann$prefix_cont[i])
-	tokens <- tokenize_content(text, whole = width - prefix_len)
+	tokens <- tokenize_content(text, whole = width - prefix_len, mondada = mondada)
 	if (length(tokens) == 0L || !identical(tokens[[1]]$type, "word")) return(NULL)
 	need <- length(tokens[[1]]$graphemes)
 	column <- anchors$target_col[hit]
@@ -7184,12 +7886,18 @@ close_bracket_position <- function(text, open_occurrence, lines) {
 	if (is.na(position)) return(NULL)
 	start <- position
 	while (start > 1L && !graphemes[start - 1L] %in% c(" ", HARD_BREAK_CHAR, "=")) start <- start - 1L
-	if (start <= 1L || graphemes[start - 1L] == HARD_BREAK_CHAR) { if (depth < 4L) return(.partner_room_break(ann, above, specs, rendered_lines, text_given, width, tried, forced = TRUE, depth = depth + 1L, marks = marks)); return(NULL) }
-	if (!any(graphemes[seq_len(start - 1L)] != " ")) { if (depth < 4L) return(.partner_room_break(ann, above, specs, rendered_lines, text_given, width, tried, forced = TRUE, depth = depth + 1L, marks = marks)); return(NULL) }
+	# no place for the break in this row: the row above is asked instead (at most four rows up)
+	ask_above <- function() {
+		if (depth >= 4L) return(NULL)
+		.partner_room_break(ann, above, specs, rendered_lines, text_given, width, tried, forced = TRUE, depth = depth + 1L,
+			marks = marks, mondada = mondada)
+	}
+	if (start <= 1L || graphemes[start - 1L] == HARD_BREAK_CHAR) return(ask_above())
+	if (!any(graphemes[seq_len(start - 1L)] != " ")) return(ask_above())
 	# never inside an overlap bracket or a parenthesis of the row above: their halves stay on one line
 	before <- graphemes[seq_len(start - 1L)]
 	# open means more opening than closing signs: a closing one too many further up in a long turn (a typo, a smiley) is no open one
-	if (sum(before == "[") > sum(before == "]") || sum(before == "(") > sum(before == ")")) { if (depth < 4L) return(.partner_room_break(ann, above, specs, rendered_lines, text_given, width, tried, forced = TRUE, depth = depth + 1L, marks = marks)); return(NULL) }
+	if (sum(before == "[") > sum(before == "]") || sum(before == "(") > sum(before == ")")) return(ask_above())
 	# a multimodal mark behind the break would leave its description without the room it was set for
 	# (206_003 line 135: a rest and a line of dashes below "QUE:[do- $]"): such a row stays as it is
 	if (any(graphemes[start:length(graphemes)] %in% marks)) return(NULL)
@@ -7536,7 +8244,10 @@ compute_anchors <- function(ann, i, rendered_cache, pairs, text_body_width,
 				# A description none of whose marks stands in the talk begins at the place of its time only where it
 				# fits on the line from there; otherwise it is one row from the left edge of the text there ("three" stood
 				# at the edge and the rest of the description a row below from the left, 203_002; user 27.12.2026)
-				if (!is.null(place) && !identical(align_mode, "point") && s == 1L && nrow(my_matches) == 0L &&
+				# The same where only the opening mark is missing in the talk and the description ends under another turn: its
+				# rest came down there as a row of its own above its closing mark ("nach vorne zum SP" / "---&", 1202_003).
+				elsewhere <- !is.null(place) && nrow(my_matches) > 0L && identical(sym$type, "open") && !any(my_matches$main_row == place$row)
+				if (!is.null(place) && !identical(align_mode, "point") && s == 1L && (nrow(my_matches) == 0L || elsewhere) &&
 				    is.finite(text_body_width) &&
 				    place$col + length(helper_text_graphemes_split(ann$text[i])) - 1L > text_body_width) {
 					# (it stays under the line of its time: without a place it went to the end of its turn, 1205_003)
@@ -7825,6 +8536,123 @@ compute_anchors <- function(ann, i, rendered_cache, pairs, text_body_width,
 	           content = ann$content[row], stringsAsFactors = FALSE)
 }
 
+# The marks of one layer tier and the verbal marks they are paired with stand in the same order: the actions of a tier
+# follow each other in time, so do the marks of a verbal tier, and a later layer mark never belongs to an earlier
+# verbal mark than the layer mark before it. Every row is matched on its own, so two actions that follow each other
+# took their marks crosswise: where two verbal annotations meet with a mark at the end of the first and one at the
+# start of the second, the action that ends there took the nearer second mark and the action that begins there was
+# left with the first (702_001: '(0.6)|#' and '|S::EIS-').
+# Two crossed pairs change their verbal marks where these are one place (no letter and no pause between them: the end
+# of one verbal annotation and the start of the next, 204_008 'S\u00c9.|' / '|(1.2)'). Else, where the two layer marks
+# are one seam of their tier (one action ends where the next begins), they are one moment and share one of the two
+# verbal marks: the one whose time is the time of the seam (203_002: 'moves RL fwd' ends and 'touches floor' begins at
+# the end of 'proYEc*to. (-)*', not at the mark inside the word); else the one that leaves both actions a beginning
+# and an end at different marks (307_007: 'steps backward' ends and 'closes LL' begins at 'aTR\u00c1S::*'; changed,
+# 'closes LL' began where it ends); else the nearer one. The time of a mark inside an annotation is counted from its
+# place in the text and may be a second off behind a pause, so times decide nothing else here. Image marks keep their
+# placing.
+.pairs_keep_order <- function(rows_list, ann, seam) {
+	if (length(rows_list) < 2L) return(rows_list)
+	field <- function(name) vapply(rows_list, function(x) as.integer(x[[name]]), integer(1))
+	layer_row <- field("layer_row")
+	layer_occurrence <- field("layer_occurrence")
+	main_row <- field("main_row")
+	main_occurrence <- field("main_occurrence")
+	char <- vapply(rows_list, function(x) as.character(x$char), character(1))
+	time_of <- function(row, char, occurrence) {
+		marks <- .symbol_times_of(ann, row, char)
+		if (is.null(marks)) return(NA_real_)
+		hit <- marks$time[marks$char == char & marks$occurrence == occurrence]
+		if (length(hit) == 0L) NA_real_ else hit[1]
+	}
+	place_of <- function(row, char, occurrence) {
+		marks <- .symbol_times_of(ann, row, char)
+		if (is.null(marks)) return(NA_integer_)
+		hit <- marks$index[marks$char == char & marks$occurrence == occurrence]
+		if (length(hit) == 0L) NA_integer_ else as.integer(hit[1])
+	}
+	# no letter, digit or pause stands between the earlier verbal mark and the later one (in two annotations: these follow
+	# each other in their tier, however far apart: 702_001 '\u00b0fff (1.3)|' ends 1.3 s before '|#<<h> OCHo->' begins)
+	one_place <- function(row_a, n_a, row_b, n_b, char) {
+		at_a <- place_of(row_a, char, n_a)
+		at_b <- place_of(row_b, char, n_b)
+		if (anyNA(c(at_a, at_b))) return(FALSE)
+		talk_a <- .text_graphemes_talk(ann$content[row_a])$talk[[1]]
+		if (row_a == row_b) return(at_b > at_a && !any(talk_a[seq_along(talk_a) > at_a & seq_along(talk_a) < at_b]))
+		talk_b <- .text_graphemes_talk(ann$content[row_b])$talk[[1]]
+		between <- ann$tierName %in% ann$tierName[row_a] & ann$startsec > ann$startsec[row_a] & ann$startsec < ann$startsec[row_b]
+		!any(between, na.rm = TRUE) &&
+			!any(talk_a[seq_along(talk_a) > at_a]) && !any(talk_b[seq_along(talk_b) < at_b])
+	}
+	# is verbal mark (row_a, n_a) behind verbal mark (row_b, n_b)?
+	behind <- function(row_a, n_a, row_b, n_b) {
+		if (row_a == row_b) return(n_a > n_b)
+		if (ann$startsec[row_a] != ann$startsec[row_b]) return(ann$startsec[row_a] > ann$startsec[row_b])
+		row_a > row_b
+	}
+	group <- paste(ann$tierName[layer_row], .mark_kind(char), ann$tierName[main_row], sep = "\r")
+	group[ann$align_mode[layer_row] %in% "point"] <- NA_character_
+	drop <- integer(0)
+	for (g in unique(group[!is.na(group)])) {
+		members <- which(group %in% g)
+		if (length(members) < 2L) next
+		members <- members[order(ann$startsec[layer_row[members]], layer_row[members], layer_occurrence[members])]
+		for (round in seq_len(length(members)^2)) {
+			if (length(members) < 2L) break
+			crossed <- which(vapply(seq_len(length(members) - 1L), function(k) {
+				behind(main_row[members[k]], main_occurrence[members[k]], main_row[members[k + 1L]], main_occurrence[members[k + 1L]])
+			}, logical(1)))
+			if (length(crossed) == 0L) break
+			at <- crossed[1]
+			first <- members[at]
+			second <- members[at + 1L]
+			later <- c(main_row[first], main_occurrence[first])
+			earlier <- c(main_row[second], main_occurrence[second])
+			layer_first <- time_of(layer_row[first], char[first], layer_occurrence[first])
+			layer_second <- time_of(layer_row[second], char[second], layer_occurrence[second])
+			choice <- "swap"
+			main_later <- time_of(later[1], char[first], later[2])
+			main_earlier <- time_of(earlier[1], char[second], earlier[2])
+			if (!anyNA(c(layer_first, layer_second)) && abs(layer_second - layer_first) <= seam &&
+			    !one_place(earlier[1], earlier[2], later[1], later[2], char[first])) {
+				# the other end of each action: the mark of the same layer row next to it
+				before <- if (at > 1L && layer_row[members[at - 1L]] == layer_row[first]) members[at - 1L] else NA_integer_
+				behind_it <- if (at + 2L <= length(members) && layer_row[members[at + 2L]] == layer_row[second]) members[at + 2L] else NA_integer_
+				fits <- c(later = is.na(behind_it) || behind(main_row[behind_it], main_occurrence[behind_it], later[1], later[2]),
+				          earlier = is.na(before) || behind(earlier[1], earlier[2], main_row[before], main_occurrence[before]))
+				away <- c(later = sum(abs(c(layer_first, layer_second) - main_later)),
+				          earlier = sum(abs(c(layer_first, layer_second) - main_earlier)))
+				hits <- c(later = isTRUE(abs(main_later - layer_first) <= 0.03 && abs(main_later - layer_second) <= 0.03),
+				          earlier = isTRUE(abs(main_earlier - layer_first) <= 0.03 && abs(main_earlier - layer_second) <= 0.03))
+				choice <- if (hits[["later"]] != hits[["earlier"]]) names(hits)[hits] else if (fits[["later"]] != fits[["earlier"]]) names(fits)[fits] else if (isTRUE(away[["earlier"]] < away[["later"]])) "earlier" else "later"
+			}
+			if (choice != "earlier") { main_row[second] <- later[1]; main_occurrence[second] <- later[2] }
+			if (choice != "later") { main_row[first] <- earlier[1]; main_occurrence[first] <- earlier[2] }
+			if (choice != "swap") {
+				# an action whose beginning and end now stand at one verbal mark has no mark of its own for the other end
+				twin <- members[!(members %in% c(first, second)) & layer_row[members] %in% layer_row[c(first, second)] &
+				                main_row[members] == main_row[first] & main_occurrence[members] == main_occurrence[first]]
+				drop <- c(drop, twin)
+				members <- setdiff(members, twin)
+			}
+		}
+		# (the plain order is the last word should two shared marks undo each other)
+		if (length(members) > 1L) {
+			by_main <- order(ann$startsec[main_row[members]], main_row[members], main_occurrence[members])
+			if (is.unsorted(by_main)) {
+				main_row[members] <- main_row[members][by_main]
+				main_occurrence[members] <- main_occurrence[members][by_main]
+			}
+		}
+	}
+	for (k in seq_along(rows_list)) {
+		rows_list[[k]]$main_row <- main_row[k]
+		rows_list[[k]]$main_occurrence <- main_occurrence[k]
+	}
+	if (length(drop) > 0L) rows_list <- rows_list[-unique(drop)]
+	rows_list
+}
+
 # ===== TIME-BASED MULTIMODAL SYMBOL MATCHING =====
 # Layer symbols may find their counterparts in ANY main annotation of the
 # same speaker (symbols of one gesture are distributed across annotation
@@ -7844,7 +8672,7 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE, seam_tol
 	                    layer_occurrence = integer(0),
 	                    main_row = integer(0), main_occurrence = integer(0))
 	skip_penalty <- 1.5
-	handover_tolerance <- 0.02
+	handover_tolerance <- .MARK_SEAM
 	# Mondada: the rows of a turn end at the row of a pause, so a description and the marks around it no longer meet
 	# in one joined row; the marks are guarded by their exact times instead (gat has the pass over the whole tier)
 	# two annotations that end together are often 0.02 s apart in the file (one frame of the video)
@@ -8122,7 +8950,8 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE, seam_tol
 		for (b in seq_along(rows_list)) {
 			opening <- rows_list[[b]]
 			if (identical(ann$align_mode[opening$layer_row], "point")) next
-			shared <- vapply(seq_along(rows_list), function(o) o != b && main_keys[o] == main_keys[b] && ((rows_list[[o]]$layer_row != opening$layer_row && opening$layer_occurrence == 1L) ||
+			shared <- vapply(seq_along(rows_list), function(o) o != b && main_keys[o] == main_keys[b] &&
+				((rows_list[[o]]$layer_row != opening$layer_row && opening$layer_occurrence == 1L) ||
 				(rows_list[[o]]$layer_row == opening$layer_row && rows_list[[o]]$layer_occurrence == opening$layer_occurrence - 1L)), logical(1))
 			if (!any(shared)) next
 			own <- which(vapply(rows_list, function(y) y$layer_row == opening$layer_row && y$char == opening$char &&
@@ -8176,6 +9005,7 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE, seam_tol
 			}
 		}
 	}
+	rows_list <- .pairs_keep_order(rows_list, ann, .MARK_SEAM)
 	result_frame <- if (length(rows_list) == 0) {
 		empty
 	} else {
@@ -8347,7 +9177,7 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE, seam_tol
 
 .find_cluster_in_main <- function(ann, main_row, cluster_time, seq_chars,
                                   main_symbols, used_main, handover) {
-	handover_tolerance <- 0.02
+	handover_tolerance <- .MARK_SEAM
 	graphemes <- helper_text_graphemes_split(ann$content[main_row])
 	ms_row <- main_symbols[main_symbols$row == main_row, , drop = FALSE]
 	if (nrow(ms_row) == 0) return(list())
@@ -8564,7 +9394,7 @@ compute_mm_symbol_matches <- function(ann, ref_main, tier_wide = FALSE, seam_tol
 # matched as a whole.
 .unmarked_seam_rows <- function(ann, anchor_char_set) {
 	timed <- .attach_symbol_time_tables(ann, NULL, anchor_char_set)
-	tolerance <- 0.02
+	tolerance <- .MARK_SEAM
 	keys <- .tier_orphan_marks(timed, which(timed$is_main),
 		function(row, char_vector) .symbol_times_of(timed, row, char_vector),
 		1.5, tolerance)
@@ -9390,6 +10220,35 @@ apply_bracket_gap_padding <- function(ann, pairs, width) {
 		at <- short_first$end + blank
 		ann$text[short] <- paste0(substr(ann$text[short], 1L, at), strrep(" ", abs(difference)),
 		                          substr(ann$text[short], at + 1L, nchar(ann$text[short])))
+	}
+	ann
+}
+
+# A row that answers with an overlap bracket but begins earlier than the row it overlaps stands ABOVE it: a pause of
+# its speaker into which the other one talks opens it ('Tea: (0.3) [<<f> va_a]' over 'Stu: <<pp, creaky> hm_[HM.>]',
+# 203_030, user 28.12.2026). Nothing indents the row below to it; the row whose bracket stands further left waits,
+# blanks in front of the word with its bracket, so that the two brackets stand in one column.
+apply_bracket_lead_padding <- function(ann, pairs, width) {
+	if (nrow(pairs) == 0L) return(ann)
+	pairs <- pairs[order(pairs$j_row, pairs$j_occurrence), , drop = FALSE]
+	pairs <- pairs[pairs$j_row < pairs$i_row & !duplicated(paste(pairs$i_row, pairs$j_row)), , drop = FALSE]
+	for (p in seq_len(nrow(pairs))) {
+		i <- pairs$i_row[p]
+		j <- pairs$j_row[p]
+		seg_i <- extract_bracket_segment(ann$text[i], pairs$i_occurrence[p])
+		seg_j <- extract_bracket_segment(ann$text[j], pairs$j_occurrence[p])
+		if (is.null(seg_i) || is.null(seg_j) || seg_j$start <= 2L) next
+		# only where nothing but that pause stands in front of the bracket: with talk in front of it the turn above breaks
+		# in front of the word with the bracket as before (203_049 '(-)' / '[no impor]ta', pliegue05a '[TOdos?]  [DAle-]')
+		if (!.is_pause_only_content(stringr::str_sub(ann$text[j], 1L, seg_j$start - 1L), character(0))) next
+		difference <- seg_i$start - seg_j$start
+		if (difference == 0L) next
+		row <- if (difference > 0L) j else i
+		start <- if (difference > 0L) seg_j$start else seg_i$start
+		if (nchar(ann$text[row]) + abs(difference) > width || stringr::str_detect(ann$text[row], HARD_BREAK_CHAR)) next
+		blank <- utils::tail(stringr::str_locate_all(stringr::str_sub(ann$text[row], 1L, start - 1L), stringr::fixed(" "))[[1]][, "start"], 1L)
+		at <- if (length(blank) == 0L) 0L else blank
+		ann$text[row] <- paste0(substr(ann$text[row], 1L, at), strrep(" ", abs(difference)), substr(ann$text[row], at + 1L, nchar(ann$text[row])))
 	}
 	ann
 }
@@ -10225,7 +11084,6 @@ apply_latch_mark_sides <- function(ann, mm_matches, mm_anchor_chars,
 			if (at[1L] == 1L) left <- marks < latch & role %in% c("keep", "none")
 			reordered[at] <- c(graphemes[marks[left]], "=", graphemes[marks[!left]])
 		}
-		if (nzchar(Sys.getenv("DBG")) && !identical(reordered, graphemes)) cat("ROW", main_row, "\n ", ann$text[main_row], "\n ", paste(reordered, collapse = ""), "\n")
 		if (!identical(reordered, graphemes)) ann$text[main_row] <- paste(reordered, collapse = "")
 	}
 	ann
@@ -10306,10 +11164,147 @@ apply_latch_mark_sides <- function(ann, mm_matches, mm_anchor_chars,
 # inserted before the symbol cluster containing the closing symbol.
 # (User decision 2026-08-10, from the 208_001 review.)
 
+# Rows collected as lists of single values become one data frame (a data.frame() per row and one rbind() of them
+# took a third of the span step, 28.12.2026); the columns come out as rbind() would give them.
+.rows_as_frame <- function(rows) {
+	columns <- names(rows[[1L]])
+	out <- lapply(columns, function(name) unlist(lapply(rows, function(row) row[[name]])))
+	names(out) <- columns
+	as.data.frame(out, stringsAsFactors = FALSE)
+}
+# The span step on a table it worked before in the same call gives what it gave (205_005 mondada: 211 calls, 90
+# different ones, 28.12.2026). Besides its arguments it reads the early breaks that are switched off and the
+# kinds of the marks; the early breaks it notes are noted again.
 apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
                                   preliminary = NULL,
-                                  text_body_width = Inf) {
-	ann <- .probe_edge_blanks(ann, all_anchor_chars)
+                                  text_body_width = Inf, early_off = NULL) {
+	memo <- .PASS$memo
+	if (is.null(memo)) return(.apply_mm_span_stretch_work(ann, mm_matches, all_anchor_chars, preliminary, text_body_width, early_off = early_off))
+	key <- paste0("stretch", digest::digest(list(ann, mm_matches, all_anchor_chars, preliminary, text_body_width,
+		early_off, .PASS$pairs, .MARK$kind, .MARK$folded, .MARK$edge_blanks), algo = "md5"))
+	kept <- memo[[key]]
+	if (!is.null(kept)) {
+		for (note in kept$notes) .search_early_break_note(note$main_row, note$chars)
+		.MARK$edge_blanks <- kept$edge_blanks
+		return(kept$value)
+	}
+	.PASS$notes <- list()
+	on.exit(.PASS$notes <- NULL, add = TRUE)
+	value <- .apply_mm_span_stretch_work(ann, mm_matches, all_anchor_chars, preliminary, text_body_width, early_off = early_off)
+	assign(key, list(value = value, notes = .PASS$notes, edge_blanks = .MARK$edge_blanks), envir = memo)
+	value
+}
+
+# The blanks between a word and the closing mark of span `sp` that nothing needs any more: the word begins its printed
+# line, the description fits on the line of its opening mark, and no other description ends in the same group of
+# marks. Indices into the text of the row; blanks that were typed stay.
+.stale_mark_room <- function(ann, spans, sp, main_row, preliminary, positions, index, mark_chars, width) {
+	cache <- if (is.null(preliminary)) NULL else preliminary[[main_row]]
+	if (is.null(cache) || is.na(spans$description[sp])) return(integer(0))
+	at_a <- .frame_rows(cache$positions, cache$positions$char == spans$char_a[sp] & cache$positions$occurrence == spans$occurrence_a[sp])
+	at_b <- .frame_rows(cache$positions, cache$positions$char == spans$char_b[sp] & cache$positions$occurrence == spans$occurrence_b[sp])
+	if (length(at_a[[1L]]) == 0L || length(at_b[[1L]]) == 0L || at_b$line[1] <= at_a$line[1]) return(integer(0))
+	if (nchar(stringr::str_squish(spans$description[sp])) + 2L > width - at_a$col[1]) return(integer(0))
+	head <- stringr::str_sub(cache$lines[at_b$line[1]], nchar(ann$prefix_cont[main_row]) + 1L, at_b$col[1] - 1L)
+	head <- helper_text_graphemes_split(head)
+	word <- stringr::str_trim(paste(head[!(head %in% mark_chars)], collapse = ""))
+	if (!nzchar(word) || stringr::str_detect(word, " ") || !stringr::str_detect(word, "\\p{L}")) return(integer(0))
+	graphemes <- helper_text_graphemes_split(ann$text[main_row])
+	first <- index
+	while (first > 1L && graphemes[first - 1L] %in% mark_chars) first <- first - 1L
+	last <- index
+	while (last < length(graphemes) && graphemes[last + 1L] %in% mark_chars) last <- last + 1L
+	blanks <- 0L
+	while (first - blanks > 1L && graphemes[first - blanks - 1L] == " ") blanks <- blanks + 1L
+	if (blanks == 0L || first - blanks <= 1L || !.grapheme_in_word(graphemes, first - blanks - 1L)) return(integer(0))
+	others <- which(spans$main_row == main_row & seq_len(nrow(spans)) != sp)
+	for (q in others) {
+		at <- positions$index[positions$char == spans$char_b[q] & positions$occurrence == spans$occurrence_b[q]]
+		if (length(at) > 0L && at[1] >= first && at[1] <= last) return(integer(0))
+	}
+	typed <- helper_text_graphemes_split(ann$content[main_row])
+	typed_at <- which(typed == spans$char_b[sp])
+	if (length(typed_at) < spans$occurrence_b[sp] || sum(graphemes == spans$char_b[sp]) != length(typed_at)) return(integer(0))
+	typed_first <- typed_at[spans$occurrence_b[sp]]
+	while (typed_first > 1L && typed[typed_first - 1L] %in% mark_chars) typed_first <- typed_first - 1L
+	typed_blanks <- 0L
+	while (typed_first - typed_blanks > 1L && typed[typed_first - typed_blanks - 1L] == " ") typed_blanks <- typed_blanks + 1L
+	if (blanks <= typed_blanks) return(integer(0))
+	seq.int(first - (blanks - typed_blanks), first - 1L)
+}
+
+# No break set for a description falls inside an overlap bracket: the line below then began with the closing
+# bracket (206_003 '[es' / 'M]U:', user rule: no line begins with a closing bracket by the print). The text of
+# the row without the breaks this step set between '[' and the end of the word that holds its ']'; breaks that
+# stood there before the step (typed ones) stay.
+.breaks_out_of_brackets <- function(text, text_before) {
+	inside_of <- function(graphemes) {
+		depth <- cumsum(graphemes == "[") - cumsum(graphemes == "]")
+		open <- depth > 0L
+		# the rest of the word behind the closing bracket belongs to it
+		for (k in which(graphemes == "]")) {
+			end <- k
+			while (end < length(graphemes) && !(graphemes[end + 1L] %in% c(" ", HARD_BREAK_CHAR))) end <- end + 1L
+			open[k:end] <- TRUE
+		}
+		open
+	}
+	now <- helper_text_graphemes_split(text)
+	breaks <- which(now == HARD_BREAK_CHAR & inside_of(now) & seq_along(now) < max(c(0L, which(now == "]"))))
+	if (length(breaks) == 0L) return(text)
+	before <- helper_text_graphemes_split(text_before)
+	if (any(before == HARD_BREAK_CHAR & inside_of(before))) return(text)
+	paste(now[-breaks], collapse = "")
+}
+
+# Room set in front of a mark moves an overlap bracket behind it to the right, and the talk of the other speaker
+# begins under that bracket: pushed too far, its bracket with the word that holds the closing bracket no longer
+# fits on the line and the next line begins with the closing bracket (206_003 '[es' / 'M]U:'). TRUE where the
+# room this step gave the row does that to a bracket that fits today.
+.widening_tears_bracket <- function(ann, pairs, main_row, cache, text_before, width) {
+	if (is.null(pairs) || nrow(pairs) == 0L || is.null(cache) || !is.finite(width)) return(FALSE)
+	mine <- pairs[pairs$i_row == main_row, , drop = FALSE]
+	if (nrow(mine) == 0L) return(FALSE)
+	# only where the row is one printed line: there the place in the text is the column
+	if (length(cache$lines) != 1L) return(FALSE)
+	positions <- cache$positions
+	before <- helper_text_graphemes_split(text_before)
+	now <- helper_text_graphemes_split(ann$text[main_row])
+	for (k in seq_len(nrow(mine))) {
+		at_before <- which(before == "[")[mine$i_occurrence[k]]
+		at_now <- which(now == "[")[mine$i_occurrence[k]]
+		if (is.na(at_before) || is.na(at_now) || at_now <= at_before) next
+		if (sum(before[seq_len(at_before)] == HARD_BREAK_CHAR) != sum(now[seq_len(at_now)] == HARD_BREAK_CHAR)) next
+		here <- which(positions$char == "[" & positions$occurrence == mine$i_occurrence[k])
+		if (length(here) != 1L) next
+		above <- now[at_now:length(now)]
+		upper_width <- which(above == "]")[1]
+		below <- helper_text_graphemes_split(ann$text[mine$j_row[k]])
+		from <- which(below == "[")[mine$j_occurrence[k]]
+		if (is.na(from)) next
+		to <- which(below == "]" & seq_along(below) > from)
+		if (length(to) == 0L) next
+		end <- to[1]
+		while (end < length(below) && !(below[end + 1L] %in% c(" ", HARD_BREAK_CHAR))) end <- end + 1L
+		# the two brackets are set to one width; behind the closing bracket stands the rest of its word
+		inside <- max(sum(below[from:to[1]] != HARD_BREAK_CHAR), if (is.na(upper_width)) 0L else upper_width) + (end - to[1])
+		col <- positions$col[here]
+		# the line breaks in front of the word that holds the opening bracket and keeps the bracket whole: a bracket that
+		# leaves the line this way begins the next line, and nothing is torn
+		head <- at_now
+		while (head > 1L && !(now[head - 1L] %in% c(" ", HARD_BREAK_CHAR))) head <- head - 1L
+		tail <- if (is.na(upper_width)) at_now else at_now + upper_width - 1L
+		while (tail < length(now) && !(now[tail + 1L] %in% c(" ", HARD_BREAK_CHAR))) tail <- tail + 1L
+		if (col + (at_now - at_before) + (tail - at_now) > width) next
+		if (col + inside - 1L <= width && col + (at_now - at_before) + inside - 1L > width) return(TRUE)
+	}
+	FALSE
+}
+
+.apply_mm_span_stretch_work <- function(ann, mm_matches, all_anchor_chars,
+                                  preliminary = NULL,
+                                  text_body_width = Inf, early_off = NULL) {
+	ann <- .edge_blanks_take(ann, all_anchor_chars)
 	lead_first <- if (is.null(ann$lead_first)) rep(FALSE, nrow(ann)) else ann$lead_first
 	first_main <- .first_main_row(ann)
 	if (nrow(mm_matches) == 0) return(ann)
@@ -10329,11 +11324,11 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 		cache <- preliminary[[main_row]]
 		if (is.null(cache) || nrow(cache$positions) == 0) return(fallback)
 		positions <- cache$positions
-		hit_a <- positions[positions$char == char_a &
-		                   positions$occurrence == occurrence_a, , drop = FALSE]
-		hit_b <- positions[positions$char == char_b &
-		                   positions$occurrence == occurrence_b, , drop = FALSE]
-		if (nrow(hit_a) == 0 || nrow(hit_b) == 0) return(fallback)
+		hit_a <- .frame_rows(positions, positions$char == char_a &
+		                   positions$occurrence == occurrence_a)
+		hit_b <- .frame_rows(positions, positions$char == char_b &
+		                   positions$occurrence == occurrence_b)
+		if (length(hit_a[[1L]]) == 0 || length(hit_b[[1L]]) == 0) return(fallback)
 		if (hit_a$line[1] == hit_b$line[1]) {
 			available <- hit_b$col[1] - hit_a$col[1]
 			attr(available, "same_line") <- TRUE
@@ -10352,100 +11347,108 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 	# Several layer rows may anchor into the SAME pair of main symbols; the
 	# span has to hold the WIDEST description, and the shrink pass must not
 	# go below that either (user comment K11, 2026-08-15).
-	span_list <- list()
-	for (i in seq_len(nrow(ann))) {
-		chars <- ann$align_chars[i]
-		if (is.na(chars) || nchar(chars) == 0 || is.na(ann$align_mode[i])) next
-		char_vector <- strsplit(chars, "")[[1]]
-		layer_positions <- symbol_positions_in_text(ann$text[i], char_vector)
-		if (nrow(layer_positions) < 1) next
-		my_matches <- mm_matches[mm_matches$layer_row == i, , drop = FALSE]
-		if (nrow(my_matches) == 0) next
+	# (collected once per call for the same layer rows and pairs: the verbal rows it does not read change from step to step)
+	collect_spans <- function() {
+		span_list <- list()
+		for (i in seq_len(nrow(ann))) {
+			chars <- ann$align_chars[i]
+			if (is.na(chars) || nchar(chars) == 0 || is.na(ann$align_mode[i])) next
+			char_vector <- strsplit(chars, "")[[1]]
+			layer_positions <- symbol_positions_in_text(ann$text[i], char_vector)
+			if (nrow(layer_positions) < 1) next
+			my_matches <- mm_matches[mm_matches$layer_row == i, , drop = FALSE]
+			if (nrow(my_matches) == 0) next
 
-		match_of <- function(k) {
-			hits <- my_matches[my_matches$char == layer_positions$char[k], , drop = FALSE]
-			if (nrow(hits) == 0) return(hits)
-			hits[hits$layer_occurrence == layer_positions$occurrence[k], , drop = FALSE]
-		}
+			my_char <- my_matches$char
+			my_occurrence <- my_matches$layer_occurrence
+			my_plain <- !anyNA(my_char) && !anyNA(my_occurrence)
+			match_of <- function(k) {
+				if (my_plain) return(my_matches[my_char == layer_positions$char[k] & my_occurrence == layer_positions$occurrence[k], , drop = FALSE])
+				hits <- my_matches[my_matches$char == layer_positions$char[k], , drop = FALSE]
+				if (nrow(hits) == 0) return(hits)
+				hits[hits$layer_occurrence == layer_positions$occurrence[k], , drop = FALSE]
+			}
 
-		# The row that leads the transcript needs the columns in front of
-		# its first mark: `needed` is the column that mark has when the
-		# description starts at the left edge of the text (decision E6).
-		if (isTRUE(lead_first[i]) && layer_positions$index[1] > 1L) {
-			match_b <- match_of(1L)
-			if (nrow(match_b) > 0 && isTRUE(match_b$main_row[1] == first_main)) {
+			# The row that leads the transcript needs the columns in front of
+			# its first mark: `needed` is the column that mark has when the
+			# description starts at the left edge of the text (decision E6).
+			if (isTRUE(lead_first[i]) && layer_positions$index[1] > 1L) {
+				match_b <- match_of(1L)
+				if (nrow(match_b) > 0 && isTRUE(match_b$main_row[1] == first_main)) {
+					occurrence_b <- match_b$main_occurrence[1]
+					span_list[[length(span_list) + 1]] <- list(
+						main_row = match_b$main_row[1],
+						char_a = match_b$char[1], occurrence_a = occurrence_b,
+						char_b = match_b$char[1], occurrence_b = occurrence_b,
+						needed = nchar(ann$prefix_cont[i]) + layer_positions$index[1],
+						char_set = chars, cross = FALSE, lead = TRUE,
+						open_row = NA_integer_,
+						open_char = NA_character_,
+						open_occurrence = NA_integer_,
+						description = NA_character_, layer_prefix = NA_integer_)
+				}
+			}
+			if (nrow(layer_positions) < 2) next
+			for (k in seq_len(nrow(layer_positions) - 1L)) {
+				match_a <- match_of(k)
+				match_b <- match_of(k + 1L)
+				if (nrow(match_a) == 0 || nrow(match_b) == 0) next
+				if (match_a$main_row[1] != match_b$main_row[1]) {
+					# Marks in DIFFERENT main rows (the GAT standard case):
+					# the closing row is widened so the description does not
+					# shrivel to a crumb before its symbol - the symbol moves
+					# right through spaces in the verbal line (user comment
+					# K4, decision 2026-08-17). The opening side is recorded
+					# too: phase 2 subtracts the room the description already
+					# has from the opening symbol to the transcript width, so
+					# only the genuine REST widens the closing row (user
+					# reports 2026-08-24).
+					occurrence_b <- match_b$main_occurrence[1]
+					occurrence_a_open <- match_a$main_occurrence[1]
+					span_list[[length(span_list) + 1]] <- list(
+						main_row = match_b$main_row[1],
+						char_a = match_b$char[1], occurrence_a = occurrence_b,
+						char_b = match_b$char[1], occurrence_b = occurrence_b,
+						needed = layer_positions$index[k + 1L] -
+							layer_positions$index[k],
+						char_set = chars, cross = TRUE, lead = FALSE,
+						open_row = match_a$main_row[1],
+						open_char = match_a$char[1],
+						open_occurrence = occurrence_a_open,
+						description = paste(helper_text_graphemes_split(ann$text[i])[seq.int(
+							layer_positions$index[k] + 1L,
+							length.out = layer_positions$index[k + 1L] -
+								layer_positions$index[k] - 1L)], collapse = ""),
+						layer_prefix = NA_integer_)
+					next
+				}
+				main_row <- match_a$main_row[1]
+				occurrence_a <- match_a$main_occurrence[1]
 				occurrence_b <- match_b$main_occurrence[1]
-				span_list[[length(span_list) + 1]] <- data.frame(
-					main_row = match_b$main_row[1],
-					char_a = match_b$char[1], occurrence_a = occurrence_b,
+				span_list[[length(span_list) + 1]] <- list(
+					main_row = main_row,
+					char_a = match_a$char[1], occurrence_a = occurrence_a,
 					char_b = match_b$char[1], occurrence_b = occurrence_b,
-					needed = nchar(ann$prefix_cont[i]) + layer_positions$index[1],
-					char_set = chars, cross = FALSE, lead = TRUE,
+					needed = layer_positions$index[k + 1L] - layer_positions$index[k],
+					char_set = chars, cross = FALSE, lead = FALSE,
 					open_row = NA_integer_,
 					open_char = NA_character_,
 					open_occurrence = NA_integer_,
-					description = NA_character_, layer_prefix = NA_integer_,
-					stringsAsFactors = FALSE)
+					description = if (identical(ann$align_mode[i], "point")) NA_character_ else
+						paste(helper_text_graphemes_split(ann$text[i])[seq.int(
+							layer_positions$index[k] + 1L,
+							length.out = layer_positions$index[k + 1L] -
+								layer_positions$index[k] - 1L)], collapse = ""),
+					layer_prefix = nchar(ann$prefix_cont[i]))
 			}
 		}
-		if (nrow(layer_positions) < 2) next
-		for (k in seq_len(nrow(layer_positions) - 1L)) {
-			match_a <- match_of(k)
-			match_b <- match_of(k + 1L)
-			if (nrow(match_a) == 0 || nrow(match_b) == 0) next
-			if (match_a$main_row[1] != match_b$main_row[1]) {
-				# Marks in DIFFERENT main rows (the GAT standard case):
-				# the closing row is widened so the description does not
-				# shrivel to a crumb before its symbol - the symbol moves
-				# right through spaces in the verbal line (user comment
-				# K4, decision 2026-08-17). The opening side is recorded
-				# too: phase 2 subtracts the room the description already
-				# has from the opening symbol to the transcript width, so
-				# only the genuine REST widens the closing row (user
-				# reports 2026-08-24).
-				occurrence_b <- match_b$main_occurrence[1]
-				occurrence_a_open <- match_a$main_occurrence[1]
-				span_list[[length(span_list) + 1]] <- data.frame(
-					main_row = match_b$main_row[1],
-					char_a = match_b$char[1], occurrence_a = occurrence_b,
-					char_b = match_b$char[1], occurrence_b = occurrence_b,
-					needed = layer_positions$index[k + 1L] -
-						layer_positions$index[k],
-					char_set = chars, cross = TRUE, lead = FALSE,
-					open_row = match_a$main_row[1],
-					open_char = match_a$char[1],
-					open_occurrence = occurrence_a_open,
-					description = paste(helper_text_graphemes_split(ann$text[i])[seq.int(
-						layer_positions$index[k] + 1L,
-						length.out = layer_positions$index[k + 1L] -
-							layer_positions$index[k] - 1L)], collapse = ""),
-					layer_prefix = NA_integer_,
-					stringsAsFactors = FALSE)
-				next
-			}
-			main_row <- match_a$main_row[1]
-			occurrence_a <- match_a$main_occurrence[1]
-			occurrence_b <- match_b$main_occurrence[1]
-			span_list[[length(span_list) + 1]] <- data.frame(
-				main_row = main_row,
-				char_a = match_a$char[1], occurrence_a = occurrence_a,
-				char_b = match_b$char[1], occurrence_b = occurrence_b,
-				needed = layer_positions$index[k + 1L] - layer_positions$index[k],
-				char_set = chars, cross = FALSE, lead = FALSE,
-				open_row = NA_integer_,
-				open_char = NA_character_,
-				open_occurrence = NA_integer_,
-				description = if (identical(ann$align_mode[i], "point")) NA_character_ else
-					paste(helper_text_graphemes_split(ann$text[i])[seq.int(
-						layer_positions$index[k] + 1L,
-						length.out = layer_positions$index[k + 1L] -
-							layer_positions$index[k] - 1L)], collapse = ""),
-				layer_prefix = nchar(ann$prefix_cont[i]),
-				stringsAsFactors = FALSE)
-		}
+		if (length(span_list) == 0) return(NULL)
+		.rows_as_frame(span_list)
 	}
-	if (length(span_list) == 0) return(ann)
-	spans <- do.call(rbind, span_list)
+	span_rows <- intersect(which(!is.na(ann$align_chars) & !is.na(ann$align_mode)), mm_matches$layer_row)
+	spans <- .pass_memo_digest("spans", list(span_rows, ann$text[span_rows], ann$align_chars[span_rows], ann$align_mode[span_rows],
+		ann$prefix_cont[span_rows], lead_first[span_rows], first_main, mm_matches), collect_spans)
+	if (is.null(spans)) return(ann)
 	# Cross-row spans aggregate per ROW: one widening moves the whole
 	# closing cluster, several would tear it apart and overflow the line.
 	# the keys are sorted and the spans worked in that order: kind and number of the kind, not the place
@@ -10498,10 +11501,9 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			if (is.na(surplus) || surplus >= 0L || !is.finite(text_body_width)) next
 			if (spans$needed[sp] > text_body_width) next
 			positions_b <- symbol_positions_in_text(ann$text[main_row], char_vector)
-			b <- positions_b[positions_b$char == spans$char_b[sp] &
-			                 positions_b$occurrence == spans$occurrence_b[sp], ,
-			                 drop = FALSE]
-			if (nrow(b) == 0) next
+			b <- .frame_rows(positions_b, positions_b$char == spans$char_b[sp] &
+			                 positions_b$occurrence == spans$occurrence_b[sp])
+			if (length(b[[1L]]) == 0) next
 			widened <- .main_text_widened(ann, mm_matches, main_row,
 			                              b$index[1], -surplus, all_anchor_chars)
 			if (!is.null(widened)) ann$text[main_row] <- widened
@@ -10516,10 +11518,9 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			if (is.null(cache) || length(cache$lines) != 1L) next
 			positions_b <- symbol_positions_in_text(ann$text[main_row],
 			                                        char_vector)
-			b <- positions_b[positions_b$char == spans$char_b[sp] &
-			                 positions_b$occurrence == spans$occurrence_b[sp], ,
-			                 drop = FALSE]
-			if (nrow(b) == 0) next
+			b <- .frame_rows(positions_b, positions_b$char == spans$char_b[sp] &
+			                 positions_b$occurrence == spans$occurrence_b[sp])
+			if (length(b[[1L]]) == 0) next
 			prefix_b <- nchar(ann$prefix_cont[main_row])
 			# The description already runs from its opening symbol to the
 			# transcript width in the opening block - only the rest that
@@ -10556,9 +11557,38 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			# the row may stand indented under an overlap: the mark is then further right than its place in the
 			# text, and blanks counted from the text tore the word over the line (203_023 "MAR_________" / "&ca.")
 			indent_b <- 0L
-			hit_b <- cache$positions[cache$positions$char == spans$char_b[sp] & cache$positions$occurrence == spans$occurrence_b[sp], , drop = FALSE]
-			if (nrow(hit_b) > 0) indent_b <- max(0L, hit_b$col[1] - prefix_b - b$index[1])
+			hit_b <- .frame_rows(cache$positions, cache$positions$char == spans$char_b[sp] & cache$positions$occurrence == spans$occurrence_b[sp])
+			if (length(hit_b[[1L]]) > 0) indent_b <- max(0L, hit_b$col[1] - prefix_b - b$index[1])
 			insert_n <- target_index - (b$index[1] + indent_b)
+			# Room in front of the first word of the row (the mark hangs on that word) is given back too when the opening
+			# line has changed since and the whole description stands on it: the step below finds blanks in front of the
+			# mark only, and a row with descriptions of its own never gave any back (five blanks stayed in front of
+			# "y\u2020\u2606  sePAro.", 706_002). What another description that ends on the same word still needs stays.
+			if (insert_n < 0 && needed_rest == 0L && !any(spans$main_row == main_row & spans$lead %in% TRUE)) {
+				graphemes <- helper_text_graphemes_split(ann$text[main_row])
+				front <- 0L
+				while (front < length(graphemes) && graphemes[front + 1L] == " ") front <- front + 1L
+				typed_front <- nchar(stringr::str_extract(ann$content[main_row], "^ *"))
+				word <- if (b$index[1] > front + 1L) graphemes[seq.int(front + 1L, b$index[1] - 1L)] else character(0)
+				if (front > typed_front && length(word) > 0L && !any(word %in% c(" ", HARD_BREAK_CHAR)) && !all(word %in% all_anchor_chars)) {
+					keep_n <- 0L
+					for (q in which(spans$main_row == main_row & spans$cross %in% TRUE & seq_len(nrow(spans)) != sp)) {
+						at <- .frame_rows(positions_b, positions_b$char == spans$char_b[q] & positions_b$occurrence == spans$occurrence_b[q])
+						if (length(at[[1L]]) == 0L || any(graphemes[seq.int(front + 1L, at$index[1])] %in% c(" ", HARD_BREAK_CHAR))) next
+						rest <- spans$needed[q]
+						from <- spans$open_row[q]
+						if (!is.na(from) && !is.null(preliminary[[from]])) {
+							opened <- preliminary[[from]]$positions
+							opened <- opened[opened$char == spans$open_char[q] & opened$occurrence == spans$open_occurrence[q], , drop = FALSE]
+							if (nrow(opened) > 0L) rest <- max(0L, rest - (text_body_width - opened$col[1]))
+						}
+						keep_n <- max(keep_n, min(rest, text_body_width - prefix_b - 1L) - (at$index[1] - front + indent_b))
+					}
+					drop_n <- front - typed_front - keep_n
+					if (drop_n > 0L) ann$text[main_row] <- paste(graphemes[-seq_len(drop_n)], collapse = "")
+					next
+				}
+			}
 			# Room given on an earlier layout is taken back when the opening line has changed since and the whole
 			# description now stands on it (a break set behind this step: nine blanks stayed in front of "+" in the
 			# pause line, 402_009). Only where no other description of this row could have asked for it. A rest that
@@ -10598,6 +11628,7 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			# underscores so the word stays readable (user rule
 			# 2026-08-17, same behaviour as the same-line branch).
 			insert_char <- " "
+			row_front <- FALSE
 			cluster_end <- b$index[1]
 			while (cluster_end < length(graphemes) &&
 			       graphemes[cluster_end + 1L] %in% all_anchor_chars) {
@@ -10619,19 +11650,31 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 				} else {
 					if (lower_bound == 0L && !any(stringr::str_detect(graphemes[seq_len(insert_at)], "^\\s$"))) insert_at <- 0L else insert_char <- "_"
 				}
+			} else if (insert_at >= 1L && !(graphemes[insert_at] %in% c(" ", HARD_BREAK_CHAR, all_anchor_chars))) {
+				# the mark hangs on its word: the room goes in front of that word (3.8)
+				blank <- which(graphemes == " ")
+				earlier_anchor <- which(graphemes[seq_len(insert_at)] %in% all_anchor_chars)
+				blank <- blank[blank <= insert_at & blank > (if (length(earlier_anchor) > 0L) max(earlier_anchor) else 0L)]
+				# the first word of the row: the room stands in front of the row ('uno| dos tres' under '>> walks to the door|')
+				if (length(blank) > 0L) {
+					insert_at <- max(blank)
+				} else if (length(earlier_anchor) == 0L && .grapheme_in_word(graphemes, insert_at)) {
+					insert_at <- 0L
+					row_front <- TRUE
+				}
 			}
-			if ((identical(insert_char, "_") || insert_at == 0L) && insert_n > 12L) next
+			if ((identical(insert_char, "_") || (insert_at == 0L && !row_front)) && insert_n > 12L) next
 			graphemes <- append(graphemes, rep(insert_char, insert_n),
 			                    after = insert_at)
 			ann$text[main_row] <- paste(graphemes, collapse = "")
 			next
 		}
 		main_positions <- symbol_positions_in_text(ann$text[main_row], char_vector)
-		a <- main_positions[main_positions$char == spans$char_a[sp] &
-		                    main_positions$occurrence == spans$occurrence_a[sp], , drop = FALSE]
-		b <- main_positions[main_positions$char == spans$char_b[sp] &
-		                    main_positions$occurrence == spans$occurrence_b[sp], , drop = FALSE]
-		if (nrow(a) == 0 || nrow(b) == 0) next
+		a <- .frame_rows(main_positions, main_positions$char == spans$char_a[sp] &
+		                    main_positions$occurrence == spans$occurrence_a[sp])
+		b <- .frame_rows(main_positions, main_positions$char == spans$char_b[sp] &
+		                    main_positions$occurrence == spans$occurrence_b[sp])
+		if (length(a[[1L]]) == 0 || length(b[[1L]]) == 0) next
 		if (b$index[1] <= a$index[1]) next
 		needed    <- spans$needed[sp]
 		available <- available_columns(main_row, spans$char_a[sp],
@@ -10774,19 +11817,29 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			}
 			next
 		}
+		# The word with the closing mark came down (a break in front of it, set after the widening): the description stands
+		# on the line above, and the blanks the widening put between word and mark are given back. Left there they moved in
+		# front of the word (`.keep_marks_on_words()`) and the line began with a blank (' trasla:DA+# el|', 210_004).
+		if (!isTRUE(attr(available, "same_line")) && is.finite(text_body_width)) {
+			drop <- .stale_mark_room(ann, spans, sp, main_row, preliminary, main_positions, b$index[1], all_anchor_chars, text_body_width)
+			if (length(drop) > 0L) {
+				ann$text[main_row] <- paste(helper_text_graphemes_split(ann$text[main_row])[-drop], collapse = "")
+				next
+			}
+		}
 		# an opening mark that ends its printed line opens the next line: the description has its line already
 		marks_settled <- FALSE
 		if (!is.null(preliminary) && !is.null(preliminary[[main_row]])) {
 			cache_a <- preliminary[[main_row]]
-			at_a <- cache_a$positions[cache_a$positions$char == spans$char_a[sp] & cache_a$positions$occurrence == spans$occurrence_a[sp], , drop = FALSE]
-			if (nrow(at_a) > 0) {
+			at_a <- .frame_rows(cache_a$positions, cache_a$positions$char == spans$char_a[sp] & cache_a$positions$occurrence == spans$occurrence_a[sp])
+			if (length(at_a[[1L]]) > 0) {
 				marks_settled <- at_a$col[1] >= nchar(stringr::str_trim(cache_a$lines[at_a$line[1]], side = "right"))
 			}
 		}
 		# a closing mark that begins its printed line closes the line above (rule W3)
 		if (!marks_settled && !is.null(preliminary) && !is.null(preliminary[[main_row]])) {
-			at_b <- cache_a$positions[cache_a$positions$char == spans$char_b[sp] & cache_a$positions$occurrence == spans$occurrence_b[sp], , drop = FALSE]
-			if (nrow(at_b) > 0) {
+			at_b <- .frame_rows(cache_a$positions, cache_a$positions$char == spans$char_b[sp] & cache_a$positions$occurrence == spans$occurrence_b[sp])
+			if (length(at_b[[1L]]) > 0) {
 				head_b <- helper_text_graphemes_split(stringr::str_sub(cache_a$lines[at_b$line[1]], nchar(ann$prefix_cont[main_row]) + 1L, at_b$col[1] - 1L))
 				marks_settled <- all(head_b %in% c(all_anchor_chars, " "))
 			}
@@ -10794,11 +11847,11 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 		if (!marks_settled && !isTRUE(attr(available, "same_line")) && !is.null(preliminary) && is.finite(text_body_width)) {
 			cache <- preliminary[[main_row]]
 			if (as_rectangle(main_row, spans$char_a[sp]) || is.null(cache) || is.na(spans$description[sp])) next
-			hit_a <- cache$positions[cache$positions$char == spans$char_a[sp] &
-			                         cache$positions$occurrence == spans$occurrence_a[sp], , drop = FALSE]
-			hit_b <- cache$positions[cache$positions$char == spans$char_b[sp] &
-			                         cache$positions$occurrence == spans$occurrence_b[sp], , drop = FALSE]
-			if (nrow(hit_a) == 0 || nrow(hit_b) == 0 || hit_b$line[1] != hit_a$line[1] + 1L) next
+			hit_a <- .frame_rows(cache$positions, cache$positions$char == spans$char_a[sp] &
+			                         cache$positions$occurrence == spans$occurrence_a[sp])
+			hit_b <- .frame_rows(cache$positions, cache$positions$char == spans$char_b[sp] &
+			                         cache$positions$occurrence == spans$occurrence_b[sp])
+			if (length(hit_a[[1L]]) == 0 || length(hit_b[[1L]]) == 0 || hit_b$line[1] != hit_a$line[1] + 1L) next
 			prefix_width <- nchar(ann$prefix_cont[main_row])
 			# the opening line takes the words that fit, the rest resumes below
 			words <- strsplit(stringr::str_squish(spans$description[sp]), " ", fixed = TRUE)[[1]]
@@ -10830,7 +11883,8 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 				if (insert_at <= a$index[1] || graphemes[insert_at] != " ") next
 				# the closing mark hangs on a pause that begins its printed line: blanks in front of it stand at the
 				# line break and do not print, so every pass set them again ("Y:," + 32 blanks / "(0.3)|", 208_001;
-				# the unfolded mark behind it was folded back and its typed "|" left the talk). The line breaks in front of the word with the opening mark instead, as where widening
+				# the unfolded mark behind it was folded back and its typed "|" left the talk). The line breaks in front of
+				# the word with the opening mark instead, as where widening
 				# would push the closing mark beyond the edge: both marks stand on the new line. Never inside an
 				# overlap bracket, and never where the line above would be left with pauses and marks only (308_003).
 				word_end <- insert_at + 1L
@@ -10882,13 +11936,21 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			# seam rule sets the mark at both line edges (with the word the description above was torn, 208_032)
 			if (at < a$index[1] && .grapheme_in_word(graphemes, a$index[1] - 1L) && a$index[1] < length(graphemes) &&
 			    graphemes[a$index[1] + 1L] == " " &&
-			    identical(.main_symbol_role(ann, mm_matches, main_row, graphemes, a$index[1], all_anchor_chars), "both")) {
+			    identical(.main_symbol_role(ann, mm_matches, main_row, graphemes, a$index[1], all_anchor_chars), "both") &&
+			    # only where the description above ends at this mark in this row: one that ends in the talk of another speaker
+			    # leaves nothing to close here, and the mark alone at the line end tore its own description (207_024 'vu]elvo a|')
+			    any(spans$main_row == main_row & spans$char_b == spans$char_a[sp] & spans$occurrence_b == spans$occurrence_a[sp] &
+			        !(spans$lead %in% TRUE) & !(spans$cross %in% TRUE) & seq_len(nrow(spans)) != sp)) {
 				at <- a$index[1] + 2L
 			}
 			if (!as_rectangle(main_row, spans$char_a[sp]) && prefix_width + needed + 1L <= text_body_width && at > 1L &&
+			    !.search_early_break_off(main_row, spans$char_a[sp], early_off) &&
 			    !any(graphemes[seq_len(at - 1L)][max(1L, at - 2L):(at - 1L)] == HARD_BREAK_CHAR) &&
 			    !all(graphemes[seq_len(at - 1L)] == " ")) {
 				graphemes <- append(graphemes, HARD_BREAK_CHAR, after = at - 1L)
+				# asked again on the finished print like an early break: the room of a translation may begin the line further
+				# left afterwards, and the two marks then fit behind the line above (203_047 'en principio Es' / '(.) el giRAR.')
+				.search_early_break_note(main_row, spans$char_a[sp])
 				ann$text[main_row] <- paste(graphemes, collapse = "")
 			}
 			next
@@ -10916,6 +11978,9 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 		# a closing mark typed at the end of a word hangs on it: the room goes in front of the word, also where a sign of
 		# the word follows the mark ("aHI+?": the blanks stood between word and mark and the line broke there, 208_032)
 		in_word <- .gap_in_word(graphemes, insert_at, cluster_end, all_anchor_chars)
+		# (only there. A mark at the end of its word with a blank or the end of the line behind it gets its room in front of
+		# the word in the wrapped line, `.keep_marks_on_words()`: set here, the blanks fell into the line break and the
+		# description under them came apart, 208_032 'trasladarse' / 'aTRAS,>')
 		hangs <- !in_word && insert_at + 1L == b$index[1] && .grapheme_in_word(graphemes, insert_at) &&
 			cluster_end < length(graphemes) && !(graphemes[cluster_end + 1L] %in% c(" ", HARD_BREAK_CHAR))
 		if (hangs || in_word) {
@@ -10925,8 +11990,14 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 			                              space_positions <= insert_at]
 			if (length(candidates) > 0) {
 				insert_at <- max(candidates)
-			} else if (!hangs) {
-				insert_char <- "_"
+			} else {
+				# no blank between the marks. Where the opening mark begins its word, the room stands behind it and the word
+				# stays whole ('+          apadrion+'); underscores only where both marks stand inside the word (5.1)
+				open_end <- a$index[1]
+				while (open_end < b$index[1] - 1L && graphemes[open_end + 1L] %in% all_anchor_chars) open_end <- open_end + 1L
+				open_start <- a$index[1]
+				while (open_start > 1L && graphemes[open_start - 1L] %in% all_anchor_chars) open_start <- open_start - 1L
+				if (open_start == 1L || graphemes[open_start - 1L] %in% c(" ", HARD_BREAK_CHAR)) insert_at <- open_end else if (!hangs) insert_char <- "_"
 			}
 		}
 		# room given on an earlier layout in front of the word that carries the closing mark is added to, not answered
@@ -10948,6 +12019,10 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 		graphemes <- append(graphemes, rep(insert_char, needed - available),
 		                    after = insert_at)
 		ann$text[main_row] <- paste(graphemes, collapse = "")
+	}
+	for (row in which((ann$is_main %in% TRUE) & ann$text != text_before)) {
+		if (!is.null(preliminary) && .widening_tears_bracket(ann, .PASS$pairs, row, preliminary[[row]], text_before[row], text_body_width)) ann$text[row] <- text_before[row]
+		ann$text[row] <- .breaks_out_of_brackets(ann$text[row], text_before[row])
 	}
 	# A row that never wraps would run far past the width with the blanks
 	# (205_005 GAT line 55: 145 columns, measured 2026-12-15): it stays as it was.
@@ -10978,6 +12053,7 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 		cluster_end <- cluster_end + 1L
 	}
 	insert_char <- " "
+	row_front <- FALSE
 	if (.gap_in_word(graphemes, insert_at, cluster_end, all_anchor_chars)) {
 		spaces <- .word_bounds(graphemes)
 		spaces <- spaces[spaces <= insert_at]
@@ -10986,8 +12062,20 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 		} else {
 			if (!any(stringr::str_detect(graphemes[seq_len(insert_at)], "^\\s$"))) insert_at <- 0L else insert_char <- "_"
 		}
+	} else if (insert_at >= 1L && !(graphemes[insert_at] %in% c(" ", HARD_BREAK_CHAR, all_anchor_chars))) {
+		blank <- which(graphemes == " ")
+		earlier_anchor <- which(graphemes[seq_len(insert_at)] %in% all_anchor_chars)
+		blank <- blank[blank <= insert_at & blank > (if (length(earlier_anchor) > 0L) max(earlier_anchor) else 0L)]
+		# the first word of the row: the room stands in front of the row ('uno| dos tres' under '>> walks to the door|')
+		# (a word only: the row of a pause keeps its fill behind the pause, '(0.3)       |', it does not begin with blanks)
+		if (length(blank) > 0L) {
+			insert_at <- max(blank)
+		} else if (length(earlier_anchor) == 0L && .grapheme_in_word(graphemes, insert_at)) {
+			insert_at <- 0L
+			row_front <- TRUE
+		}
 	}
-	if ((identical(insert_char, "_") || insert_at == 0L) && count > 12L) return(NULL)
+	if ((identical(insert_char, "_") || (insert_at == 0L && !row_front)) && count > 12L) return(NULL)
 	paste(append(graphemes, rep(insert_char, count), after = insert_at),
 	      collapse = "")
 }
@@ -11222,7 +12310,9 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
 		before_close <- layer_graphemes[seq_len(close_at - 1L)]
 		previous_mark <- max(c(0L, which(before_close %in% anchor_chars)))
 		description <- before_close[seq_along(before_close) > previous_mark]
-		if (!any(stringr::str_detect(description, "^[\\p{L}\\p{N}]$"))) next
+		# (a run of dots or commas is a description as well: '%...%' ended on no line where its mark had gone down, 706_002
+		# 'brAzos;' / '%ade#LANte?'; rule: a shared border at a line break stands twice)
+		if (!any(stringr::str_detect(description, "^[\\p{L}\\p{N}.,]$"))) next
 		# folded with another typed mark: typed twice, the folds handle it
 		if (.mark_printed(fold, row, char, occurrence)$shared > 1L) next
 		cache <- preliminary[[row]]
@@ -12890,7 +13980,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 
 .layout_frame <- function(t, l, layout_mode,
                           mainTierNames = NULL, alignChars = NULL,
-                          alignModes = NULL) {
+                          alignModes = NULL, layer_join = TRUE) {
 	advanced <- .layout_style(l)$advanced
 	timeToleranceGesture <- advanced$tolerance.gesture
 	prep <- prepare_annotations_new(t, l, layout_mode = layout_mode,
@@ -12912,7 +14002,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 		ann <- concatenate_mondada_rows(ann, mm_anchor_chars,
 		                                layer_seam = timeToleranceGesture,
 		                                pause_only = TRUE,
-		                                pause_line_limit = prep$engine_width)
+		                                pause_line_limit = prep$engine_width, layer_join = layer_join)
 	}
 	list(ann = ann, mm_anchor_chars = mm_anchor_chars, prep = prep)
 }
@@ -13052,6 +14142,35 @@ build_alignment_report <- function(result, plan, transcript_name,
 		tail_fill <- nchar(stringr::str_extract(line, "[.,]+$"))
 		if (is.na(tail_fill) || tail_fill - over < 2L) next
 		plan$line[p] <- substr(line, 1L, engine_width)
+	}
+	plan
+}
+
+# A description that began in an earlier line closes with "->" directly in front of its mark, at the column of the
+# mark, never with fill from the left edge (user 29.12.2026, one form in gat and mondada, under talk and pauses):
+# "->+" for the line that only closes, "->+BA bwd->" where the next description begins behind the mark. A line of
+# the same row directly above (the text of the description, "+turns on music" over "------+") is the same line of
+# talk: there the fill shows the extent and stays. With the mark in the second column there is room for the head of
+# the arrow only (">+").
+.apply_closing_arrow <- function(plan, result) {
+	if (is.null(plan) || nrow(plan) == 0) return(plan)
+	main_line <- result$is_main[plan$row] %in% TRUE
+	for (p in seq_len(nrow(plan))) {
+		row_p <- plan$row[p]
+		if (main_line[p] || identical(result$align_mode[row_p], "point") || is.na(result$align_chars[row_p])) next
+		pad <- nchar(result$prefix_cont[row_p])
+		if (is.na(pad)) pad <- 0L
+		line <- plan$line[p]
+		if (is.na(line) || nchar(line) <= pad) next
+		body <- substring(line, pad + 1L)
+		fill <- stringr::str_extract(body, "^[-=]+")
+		if (is.na(fill)) next
+		behind <- stringr::str_sub(body, nchar(fill) + 1L, nchar(fill) + 1L)
+		if (!nzchar(behind) || !(behind %in% helper_text_graphemes_split(result$align_chars[row_p]))) next
+		last_main <- suppressWarnings(max(which(main_line & seq_len(nrow(plan)) < p)))
+		if (is.finite(last_main) && any(plan$row[seq_len(p - 1L)][seq_len(p - 1L) > last_main] == row_p)) next
+		arrow <- if (nchar(fill) >= 2L) paste0(strrep(" ", nchar(fill) - 2L), "->") else ">"
+		plan$line[p] <- paste0(substr(line, 1L, pad), arrow, substring(body, nchar(fill) + 1L))
 	}
 	plan
 }
@@ -13343,16 +14462,38 @@ build_alignment_report <- function(result, plan, transcript_name,
 #' @param filterTierNames Vector of character strings; names of the tiers to include.
 #' @param filterSectionStartsec Numeric; start of a section in seconds.
 #' @param filterSectionEndsec Numeric; end of a section in seconds.
-#' @param layerOrder Vector of character strings; order of the layers within a block. An entry stands for its layer and for every layer that continues it after a separator (\code{"trans"} also covers \code{"trans-en"}); a layer named exactly keeps its own entry. \code{NULL} keeps the tier order of the annotation file.
-#' @param mainTierNames Vector of character strings; exact names of the tiers to treat as main tiers. \code{NULL} derives the main flag from the tier styles of the profile; without any tier style every tier counts as a main tier.
-#' @param alignChars Named vector of character strings; anchor characters per layer tier (names = tier names, values = the characters). \code{NULL} derives them from the tier styles of the profile. Catch-all multimodal tiers without an entry anchor on the union of all given characters.
-#' @param alignModes Named vector of character strings; alignment mode per layer tier (\code{"bracket"} for spans with open and close, \code{"point"} for single spots). \code{NULL} derives the mode from the tier styles of the profile; without any source the mode defaults to \code{"bracket"}.
-#' @param insertArrowStartsec Numeric; start time (seconds) of an annotation to mark with the arrow of the profile, e.g. a search hit. All lines get room for the arrow before the line number, so the marked line stays in its column. \code{NA}: no arrow.
+#' @param layerOrder Vector of character strings; order of the layers within a block. An entry stands for its
+#'  layer and for every layer that continues it after a separator (\code{"trans"} also covers
+#'  \code{"trans-en"}); a layer named exactly keeps its own entry. \code{NULL} keeps the tier order of the
+#'  annotation file.
+#' @param mainTierNames Vector of character strings; exact names of the tiers to treat as main tiers.
+#'  \code{NULL} derives the main flag from the tier styles of the profile; without any tier style every tier
+#'  counts as a main tier.
+#' @param alignChars Named vector of character strings; anchor characters per layer tier (names = tier names,
+#'  values = the characters). \code{NULL} derives them from the tier styles of the profile. Catch-all
+#'  multimodal tiers without an entry anchor on the union of all given characters.
+#' @param alignModes Named vector of character strings; alignment mode per layer tier (\code{"bracket"} for
+#'  spans with open and close, \code{"point"} for single spots). \code{NULL} derives the mode from the tier
+#'  styles of the profile; without any source the mode defaults to \code{"bracket"}.
+#' @param insertArrowStartsec Numeric; start time (seconds) of an annotation to mark with the arrow of the
+#'  profile, e.g. a search hit. All lines get room for the arrow before the line number, so the marked line
+#'  stays in its column. \code{NA}: no arrow.
 #' @param insertArrowEndsec Numeric; end time (seconds) of the annotation to mark.
 #' @param insertArrowTierName Character string; tier name of the annotation to mark.
-#' @param style Transcript profile: the name of a profile, the path of a profile file or a profile read with \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.
-#' @param symbolOrder Vector of character strings; the order of the anchor characters where several of them stand side by side in a verbal line without text between them. They are printed with the closing ones first, then the others in this order and the characters of point tiers last; characters not named keep the order they were typed in. The annotation file keeps its order. \code{NULL} prints them as typed, except that closing characters go in front of opening ones of the same moment.
-#' @param insertRows Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each, rows of the same place in their order: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"start"}: before the first line; \code{"end"}: after the last line; \code{"mark"}: at the table mark with the number \code{mark}, see the option \code{act.layout.table.char}), \code{sec} (numeric), \code{mark} (integer; the table marks of the verbal tiers counted in print order) and \code{text} (character; the line the text output shows at that place, may be empty). The transcript itself is rendered as without them, except at a table mark that stands beside a line break mark: the line breaks there for the row.
+#' @param style Transcript profile: the name of a profile, the path of a profile file or a profile read with
+#'  \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.
+#' @param symbolOrder Vector of character strings; the order of the anchor characters where several of them
+#'  stand side by side in a verbal line without text between them. They are printed with the closing ones
+#'  first, then the others in this order and the characters of point tiers last; characters not named keep the
+#'  order they were typed in. The annotation file keeps its order. \code{NULL} prints them as typed, except
+#'  that closing characters go in front of opening ones of the same moment.
+#' @param insertRows Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row
+#'  each, rows of the same place in their order: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time
+#'  \code{sec}; \code{"start"}: before the first line; \code{"end"}: after the last line; \code{"mark"}: at the table mark with the number
+#'  \code{mark}, see the option \code{act.layout.table.char}), \code{sec} (numeric), \code{mark} (integer; the
+#'  table marks of the verbal tiers counted in print order) and \code{text} (character; the line the text
+#'  output shows at that place, may be empty). The transcript itself is rendered as without them, except at a
+#'  table mark that stands beside a line break mark: the line breaks there for the row.
 #'
 #' @return List with the rendered \code{lines}, the line \code{plan}, the
 #' engine \code{result} frame (one row per annotation; its column
@@ -13366,7 +14507,10 @@ build_alignment_report <- function(result, plan, transcript_name,
 #' multimodal symbol \code{matches}. With \code{insertRows} also
 #' \code{inserts}: data.frame with \code{id}, \code{after_plan} (the row
 #' of \code{plan} the insert row stands after, 0 = before the first line), \code{text}, \code{placed}
-#' and \code{reason} (why a row has no place). \code{tableMarks}: data.frame of the table marks found, in print order (\code{mark}, \code{tierName}, \code{annotationID}, \code{startsec}, \code{sec} the time of the mark, \code{place} a time inside the letter after it, \code{pair} beside a line break mark, \code{used} named by an insert row, \code{cut} the line breaks there).
+#' and \code{reason} (why a row has no place). \code{tableMarks}: data.frame of the table marks found, in
+#'  print order (\code{mark}, \code{tierName}, \code{annotationID}, \code{startsec}, \code{sec} the time of
+#'  the mark, \code{place} a time inside the letter after it, \code{pair} beside a line break mark,
+#'  \code{used} named by an insert row, \code{cut} the line breaks there).
 #'
 #' @export
 helper_layout_render <- function(t,
@@ -13660,6 +14804,7 @@ helper_layout_render <- function(t,
 		}
 		plan <- .apply_figure_caption(plan, result, if (is.character(advanced[["figure.caption"]])) advanced[["figure.caption"]][1] else "", prep$engine_width)
 		plan <- .apply_fill_at_width(plan, result, prep$engine_width)
+		plan <- .apply_closing_arrow(plan, result)
 		plan <- .layout_arrow_apply(plan, result, prep$arrow_field, insertArrowStartsec,
 		                            insertArrowEndsec, insertArrowTierName)
 		.layout_progress_end()
@@ -13809,16 +14954,26 @@ helper_layout_symbol_matches <- function(t,
 		                                 char = character(0),
 		                                 layer_occurrence = integer(0),
 		                                 main_row = integer(0),
-		                                 main_occurrence = integer(0))))
+		                                 main_occurrence = integer(0),
+		                                 shared = logical(0))))
 	}
+	# In gat the print joins the actions of one tier that follow each other in one annotation line into one layer row.
+	# The validation reads this result per annotation: a row of several annotations gave one row with three marks where
+	# two rows with four were expected, and the seam was reported as a missing partner (mica, 28.12.2026).
 	frame <- .layout_frame(t, l, layout_mode,
 	                       mainTierNames = mainTierNames,
 	                       alignChars = alignChars,
-	                       alignModes = alignModes)
+	                       alignModes = alignModes, layer_join = FALSE)
 	.layout_warn_no_main(frame$ann$is_main)
 	ref_main <- resolve_reference_main(frame$ann)
+	# ... and no mark is shared across a gap: the print lets two actions up to 0.5 s apart share one verbal mark, the
+	# validation reports the gap ('Close the gap', user 08.12.2026); only a seam (0.02 s) shares
 	matches <- compute_mm_symbol_matches(frame$ann, ref_main,
-		tier_wide = TRUE)
+		tier_wide = TRUE, seam_tolerance = .MARK_SEAM, time_guard = identical(layout_mode, "mondada"))
+	# one verbal mark may stand for several layer marks: two actions of one tier that meet there, or actions of two tiers
+	# that begin or end together (user 16.12.2026). `shared` names every row whose verbal mark another row has too.
+	verbal_mark <- paste(matches$main_row, matches$char, matches$main_occurrence)
+	matches$shared <- verbal_mark %in% verbal_mark[duplicated(verbal_mark)]
 	ann_out <- attr(matches, "ann_updated")
 	if (is.null(ann_out)) ann_out <- frame$ann
 	list(ann = ann_out, matches = matches)
@@ -14004,7 +15159,8 @@ report_render_warnings <- function(result, transcript_name = "") {
 		    abs(ann$startsec[down] - ann$endsec[up]) > 0.02) next
 		above <- helper_text_graphemes_split(stringr::str_trim(ann$content[up])); below <- helper_text_graphemes_split(stringr::str_trim(ann$content[down]))
 		if (seg_main$index[j - 1L] >= length(helper_text_graphemes_split(stringr::str_trim(ann$content[up], side = "right"))) &&
-		    identical(below[1], above[length(above)]) && seg_main$index[j] == 1L + nchar(ann$content[down]) - nchar(stringr::str_trim(ann$content[down], side = "left"))) second[j] <- TRUE
+		    identical(below[1], above[length(above)]) &&
+		    seg_main$index[j] == 1L + nchar(ann$content[down]) - nchar(stringr::str_trim(ann$content[down], side = "left"))) second[j] <- TRUE
 		# ... also with marks of other tiers beside them ("(0.7)+<U+2020>" | "+ahi va": the '+' typed at the end of the pause
 		# closes, the one that begins the talk opens; 706_002)
 		if (!second[j] && isTRUE(sides)) {
@@ -14061,7 +15217,14 @@ report_render_warnings <- function(result, transcript_name = "") {
 		# not where a second mark lies nearly as near: of "(0.6)|" + "|#S::EIS" the second was kept for the end 0.04 s
 		# before it, and the beginning 0.06 s behind it, its partner, was turned away (702_001)
 		if (any(apart > tolerance & apart <= 2 * tolerance)) next
-		extra[apart > tolerance, b] <- cost
+		# Two verbal marks side by side at the seam of two annotations (one ends the first, one begins the next) and one
+		# mark of the row exactly there: the mark that begins the next annotation stays open to an action that begins
+		# behind it (203_047 "<break>\u25a1#jUnto": "pivots" begins 0.11 s behind the seam), not to one from before
+		# the seam (205_016 "tro.|" + "(0.1)|").
+		twins <- main_edge & abs(seg_main$time - seg_main$time[b]) <= 1e-6
+		behind <- sum(twins) == 2L && isTRUE(seg_main$leading[b]) && any(seg_main$trailing[twins] %in% TRUE) &&
+			sum(layer_edge & apart <= tolerance) == 1L
+		extra[apart > tolerance & !(behind & seg_layer$time > seg_main$time[b]), b] <- cost
 	}
 	extra
 }
@@ -14071,33 +15234,689 @@ report_render_warnings <- function(result, transcript_name = "") {
 	for (b in which(!is.na(seg_main$twin_time))) extra[abs(seg_layer$time - seg_main$twin_time[b]) > tolerance, b] <- 1e6
 	extra
 }
-.PROBE <- new.env()
-# Probe (AL-CONT-LEAD): fill in front of a closing mark that was measured before a line break is given back.
-# The surplus is read from the finished print (fill dashes of the layer line in front of the mark) and the
-# engine runs once more with it.
-.align_and_render_once_1 <- function(...) {
-	.PROBE$shrink <- NULL
-	res <- .align_and_render_once_0(...)
-	hints <- .probe_shrink_find(res)
+
+# ===== THE SEARCHES AROUND A PASS =====
+# One pass (.render_pass()) lays out the whole table once. Some faults show only in the finished print: a
+# description on two rows, a line beyond the width, a break that was not needed. A search reads the print, asks
+# the pass for one change (the argument `asks`), runs the pass again and keeps the new print only when its counts
+# are better (.print_count()). The searches are nested, the outer one first:
+#
+#   .align_and_render_once()     entry: the memo of the call, and the pass as a function of what is asked
+#     .search_early_break()      an early break without need is taken back
+#       .search_layer_lines()    three searches in a row, each on the print of the one before:
+#         .search_wrap()           a description on two rows
+#         .search_overlap_edge()   a line under an overlap bracket beyond the width
+#         .search_split()          a description under two lines of talk
+#           .search_shrink()     fill in front of a closing mark is given back
+#             .render_pass()
+#
+# Every trial of an outer search runs the searches inside it from their start: they decide anew on the
+# changed layout. A trial that stops with an error counts as "not better" and its hint is dropped.
+
+# What the searches ask of a pass travels as one argument, `asks` (a list; a field that is NULL asks nothing):
+#   fill_back       fill in front of a closing mark to give back   set by .search_shrink()
+#                                                                  read by .search_shrink_apply()
+#   mark_breaks     breaks asked in front of a mark                set by .search_wrap(), .search_split()
+#                                                                  read by .search_wrap_asked()
+#   bracket_breaks  breaks asked in front of an overlap bracket    set by .search_overlap_edge()
+#                                                                  read by .search_overlap_edge_apply()
+#   early_off       early breaks that are not set again            set by .search_early_break()
+#                                                                  read by .search_early_break_off()
+# A search hands the list on to the searches inside it and changes its own field only. Nothing of it is kept
+# outside the call: a print that stops with an error leaves nothing behind for the next print.
+
+.align_and_render_once <- function(ann, text_body_width, arrow_mode = "stem",
+                                   verbal_align = TRUE, layout_mode = "gat",
+                                   symbol_merge = FALSE, time_tolerance = 0.5,
+                                   time_tolerance_point = 0.2,
+                                   min_description = 10L, lone_symbol_fill = 2L,
+                                   symbol_order = NULL, layer_order = NULL,
+                                   layer_rows = "person", rect_off_start = character(0)) {
+	.PASS$memo <- new.env(hash = TRUE, parent = emptyenv())
+	on.exit(.PASS$memo <- NULL, add = TRUE)
+	# one pass with these arguments and with what the searches ask of it
+	pass <- function(asks) {
+		.render_pass(ann, text_body_width, arrow_mode = arrow_mode, verbal_align = verbal_align,
+			layout_mode = layout_mode, symbol_merge = symbol_merge, time_tolerance = time_tolerance,
+			time_tolerance_point = time_tolerance_point, min_description = min_description,
+			lone_symbol_fill = lone_symbol_fill, symbol_order = symbol_order, layer_order = layer_order,
+			layer_rows = layer_rows, rect_off_start = rect_off_start, asks = asks)
+	}
+	.search_early_break(pass, width = text_body_width, mondada = identical(layout_mode, "mondada"))
+}
+
+# The second rows made for a closing mark (wrap_lines) that stay second rows in the print. A row of nothing but fill
+# and the closing mark is written into the row above when the text there ends in front of that mark
+# (interleave_layer_lines(): "+BA swd->" above "------+" prints as "+BA swd------+"); counted, a search broke
+# the verbal line for a description that stood on one row (a break typed in the layer in front of its mark).
+.wrap_lines_kept <- function(a) {
+	if (is.null(a$wrap_lines)) return(list())
+	lapply(seq_len(nrow(a)), function(i) {
+		w <- a$wrap_lines[[i]]
+		if (length(w) == 0L) return(w)
+		lines <- a$rendered_lines[[i]]
+		pad <- nchar(a$prefix_cont[i])
+		joined <- vapply(w, function(line) {
+			if (line < 2L || line > length(lines)) return(FALSE)
+			fill <- stringr::str_match(stringr::str_sub(lines[line], pad + 1L), "^([ ]*)([-=]{2,})([^\\p{L}\\p{N}]?)$")
+			if (is.na(fill[1, 1])) return(FALSE)
+			above <- stringr::str_replace(stringr::str_replace(lines[line - 1L], "->$", ""), "[ ]+$", "")
+			nchar(above) >= pad + nchar(fill[1, 2]) + 1L && nchar(above) < nchar(lines[line])
+		}, logical(1))
+		w[!joined]
+	})
+}
+
+# ===== WHAT A SEARCH COUNTS IN A PRINT =====
+# A search keeps a trial only when counts of the finished print say so. Every count is defined once, here;
+# the names say what differs:
+#   lines        printed lines (a translation divided by line counts as before its division)
+#   hung         lines of a description hung under its start
+#   wrapped      second rows of a description that were made for its closing mark
+#   two_rows     descriptions on two rows: hung, and in mondada wrapped as well (in gat the annotation is
+#                the line; a break asked for a wrapped row would tear it into rows without a number)
+#   unpaired     marks of layer rows that found no partner
+#   wide         lines beyond the width
+#   open_arrows  layer lines that end with '->': a description that runs on into another line
+#   rests        layer lines that begin with a letter: the rest of a description
+#   talk_blanks  blanks beyond one between the words of the talk
+#   pause_alone  lines of talk that hold nothing but a pause typed inside an annotation
+#   lone_marks   layer marks with no verbal mark in their column
+#   split        descriptions whose words stand under two lines of talk although they fit on one
+.print_count <- function(a, what, width = Inf, mondada = FALSE) {
+	body <- function(rows) unlist(lapply(rows, function(i) substring(a$rendered_lines[[i]], nchar(a$prefix_cont[i]) + 1L)))
+	switch(what,
+		lines = .print_height(a),
+		hung = sum(lengths(a$hang_lines)),
+		wrapped = sum(lengths(.wrap_lines_kept(a))),
+		two_rows = sum(lengths(a$hang_lines)) + if (mondada) sum(lengths(.wrap_lines_kept(a))) else 0L,
+		unpaired = sum(vapply(a$anchor_specs, function(spec) {
+			if (is.data.frame(spec) && nrow(spec) > 0L) sum(!spec$status %in% "placed") else 0L
+		}, integer(1))),
+		wide = sum(vapply(a$rendered_lines, function(l) sum(nchar(l) > width), integer(1))),
+		open_arrows = sum(vapply(a$rendered_lines[!(a$is_main %in% TRUE)], function(l) {
+			sum(stringr::str_detect(l, "->(l\\.[0-9]+)?$"))
+		}, integer(1))),
+		rests = sum(stringr::str_detect(body(which(!(a$is_main %in% TRUE))), "^[\\p{L}\\p{N}]")),
+		talk_blanks = sum(nchar(unlist(stringr::str_extract_all(stringr::str_trim(body(which(a$is_main %in% TRUE))), " {2,}")))),
+		pause_alone = .print_pause_alone(a),
+		lone_marks = .print_lone_marks(a),
+		split = {
+			found <- .search_split_find(a, width)
+			if (is.null(found)) 0L else nrow(found)
+		},
+		stop("unknown count: ", what))
+}
+
+# Lines of a print; a translation divided by line counts with the rows it had before the division.
+.print_height <- function(a) {
+	total <- sum(lengths(a$rendered_lines))
+	for (i in which(lengths(a$plain_line_targets) > 0L)) {
+		height <- attr(a$plain_line_targets[[i]], "height")
+		if (!is.null(height)) total <- total - length(a$rendered_lines[[i]]) + height
+	}
+	total
+}
+
+# The verbal rows with several lines of which one holds nothing but marks and one pause or one prosody bracket:
+# a quick look, so that the full count below runs for few rows only.
+.print_pause_alone_rows <- function(a) {
+	rows <- which(a$is_main %in% TRUE & lengths(a$rendered_lines) > 1L)
+	if (length(rows) == 0L) return(rows)
+	lines <- unlist(a$rendered_lines[rows], use.names = FALSE)
+	hit <- stringr::str_detect(lines, "^\\s*([0-9]+)?\\s*(\\S+:)?[^\\p{L}()]*(\\([^()]*\\)[^\\p{L}\\p{N}()]*|<<[^>]*>[^\\p{L}\\p{N}()]*)$")
+	if (!any(hit)) return(integer(0))
+	unique(rep(rows, lengths(a$rendered_lines[rows]))[hit])
+}
+
+# Lines of a verbal row with several lines that hold nothing but marks and one pause: the break in front of the
+# word behind the pause tore the pause off its annotation (user 28.12.2026: the pause stays with the word;
+# 211_008 '+(.)' alone between '\u00b0h+' and 'p|+aS|\u00d3.'). Counted only for a pause typed inside an annotation,
+# with the talk of the next line behind it there: a pause that is an annotation of its own has its own line, and
+# a pause at the end of an annotation may end it on a line of its own. The opening of a prosody bracket alone on
+# its line counts the same ('<<all>' / '+el', 206_003).
+.print_pause_alone <- function(a) {
+	pause <- "\\((\\.|-+|[0-9]+\\.[0-9]+)\\)"
+	alone <- paste0("^[^\\p{L}\\p{N}()]*", pause, "[^\\p{L}\\p{N}()]*$")
+	first_letters <- function(text) stringr::str_sub(stringr::str_remove_all(text, "[^\\p{L}\\p{N}]"), 1L, 3L)
+	sum(vapply(.print_pause_alone_rows(a), function(i) {
+		lines <- a$rendered_lines[[i]]
+		if (length(lines) < 2L) return(0L)
+		at <- which(stringr::str_detect(stringr::str_trim(lines), alone) & seq_along(lines) > 1L & seq_along(lines) < length(lines))
+		parts <- if (is.null(a$fragments)) NULL else a$fragments[[i]]
+		inside <- character(0)
+		if (length(at) > 0L && is.data.frame(parts)) {
+			for (content in parts$content[!is.na(parts$content)]) {
+				found <- stringr::str_locate_all(content, pause)[[1]]
+				for (k in seq_len(nrow(found))) {
+					behind <- first_letters(stringr::str_remove_all(stringr::str_sub(content, found[k, 2] + 1L), paste0(pause, "|<<[^>]*>")))
+					if (nzchar(behind)) inside <- c(inside, paste(stringr::str_sub(content, found[k, 1], found[k, 2]), behind))
+				}
+			}
+		}
+		sum(paste(stringr::str_extract(lines[at], pause), first_letters(stringr::str_remove_all(lines[at + 1L], "<<[^>]*>"))) %in% inside) +
+			sum(stringr::str_detect(lines, "^\\s*([0-9]+)?\\s*(\\S+:)?\\s*<<[^>]*>[^\\p{L}\\p{N}()]*$"))
+	}, integer(1)))
+}
+
+# Marks of a layer line that the verbal rows of its description hold in no line at that column (211_008: the
+# '|' that closes a description stood behind the end of its verbal line, whose mark had gone down to the next
+# line). A mark without a partner is left out: it is in the count `unpaired` already, and counted here as well
+# a mark of another line that stood at its column by chance hid it, so the count rose with any shift (706_002).
+.print_lone_marks <- function(a) {
+	count <- 0L
+	for (i in which(!(a$is_main %in% TRUE) & !(a$align_mode %in% "point") & !is.na(a$align_chars))) {
+		spec <- a$anchor_specs[[i]]
+		if (!is.data.frame(spec) || nrow(spec) == 0L) next
+		marks <- helper_text_graphemes_split(a$align_chars[i])
+		above <- unlist(a$rendered_lines[unique(spec$source_row[!is.na(spec$source_row)])])
+		seen <- integer(0)
+		for (line in a$rendered_lines[[i]]) {
+			g <- helper_text_graphemes_split(line)
+			for (column in which(g %in% marks)) {
+				seen[g[column]] <- sum(seen[g[column]], 1L, na.rm = TRUE)
+				placed <- spec$status[spec$char == g[column] & spec$occurrence == seen[[g[column]]]]
+				if (length(placed) == 1L && !identical(placed, "placed")) next
+				if (!any(stringr::str_sub(above, column, column) == g[column])) count <- count + 1L
+			}
+		}
+	}
+	count
+}
+
+# The rests of descriptions in a print: layer row and beginning of the rest.
+# Only rows with marks: the second row of a translation divided by printed line is no rest (208_001 line 19:
+# the break that sets four descriptions on one line each was given up for the row 'lift her').
+.print_rests <- function(a) {
+	unlist(lapply(which(!(a$is_main %in% TRUE) & !is.na(a$align_chars)), function(i) {
+		body <- substring(a$rendered_lines[[i]], nchar(a$prefix_cont[i]) + 1L)
+		body <- body[stringr::str_detect(body, "^[\\p{L}\\p{N}]")]
+		if (length(body) == 0L) NULL else paste(i, stringr::str_sub(body, 1L, 12L))
+	}))
+}
+
+# TRUE when `trial` has a rest that `res` has not, in a layer row with more rests than before: the same
+# description broken at another word is no new rest (208_001 'couple with open palms' -> 'open palms looking').
+.print_rests_more <- function(trial, res) {
+	new <- setdiff(.print_rests(trial), .print_rests(res))
+	if (length(new) == 0L) return(FALSE)
+	row_of <- function(z) stringr::str_extract(z, "^[0-9]+")
+	any(vapply(unique(row_of(new)), function(r) sum(row_of(.print_rests(trial)) == r) > sum(row_of(.print_rests(res)) == r), logical(1)))
+}
+
+# ===== SEARCH: AN EARLY BREAK WITHOUT NEED IS TAKEN BACK =====
+# Seeks:   an early break (rule 2.3) whose mark, in the finished print, begins a line that would fit behind the
+#          line above. The pass names these marks in the attribute "early_found" (.search_early_break_find()).
+#          The break is asked on a layout that later steps change: the room for a translation starts a line
+#          further left, a widening moves the line. Taken back inside the pass it comes again (the fold across
+#          the break is unfolded in the next round), so the finished print is asked.
+# Asks:    this break is not set again (early_off, read by .search_early_break_off()).
+# Accepts: the print is shorter, and none of these counts is higher: hung, unpaired, wide, open_arrows,
+#          rests; and at most three more blanks in the talk for every line won (.search_early_break_worse()).
+# Limit:   6 rounds, one mark a round; a mark is tried once.
+# Rule:    no user rule. Rule 2.3 sets the break and says nothing about taking it back. The search and the
+#          "three blanks for a line" are settings, fitted on cases: 706_002, 240_005, 307_007, 208_032.
+.search_early_break <- function(pass, width, mondada) {
+	asks <- list()
+	res <- .search_layer_lines(pass, asks, width = width, mondada = mondada)
+	tried <- character(0)
+	for (round in seq_len(6L)) {
+		found <- attr(res, "early_found")
+		if (!is.null(found)) found <- found[!paste(found$row, found$char) %in% tried, , drop = FALSE]
+		if (is.null(found) || nrow(found) == 0L) break
+		# (a mark is named by its row and its sign of the pass. Every pass gives the signs anew, in the order of the
+		# matched marks; in all passes of one call the same sign named the same mark - measured on 228 prints, 29.12.2026.
+		# A step that changes the number of matched marks between two passes would need a name that outlasts a pass.)
+		tried <- c(tried, paste(found$row[1], found$char[1]))
+		asked <- asks
+		asked$early_off <- rbind(asks$early_off, found[1, , drop = FALSE])
+		trial <- tryCatch(.search_layer_lines(pass, asked, width = width, mondada = mondada), error = function(e) NULL)
+		if (is.null(trial) || .search_early_break_worse(trial, res, width)) next
+		asks <- asked
+		res <- trial
+	}
+	attr(res, "early_found") <- NULL
+	res
+}
+
+# TRUE when the print `trial` is not better than `res` (see "Accepts" above).
+.search_early_break_worse <- function(trial, res, width) {
+	count <- function(a, what) .print_count(a, what, width = width)
+	count(trial, "lines") >= count(res, "lines") || count(trial, "hung") > count(res, "hung") ||
+		count(trial, "unpaired") > count(res, "unpaired") || count(trial, "wide") > count(res, "wide") ||
+		count(trial, "open_arrows") > count(res, "open_arrows") || count(trial, "rests") > count(res, "rests") ||
+		# a few blanks more in a later line do not outweigh the lines won (706_002: the break 'para' / 'aBAjo'
+		# stayed for five blanks in front of a mark nine lines below)
+		count(trial, "talk_blanks") - count(res, "talk_blanks") > 3L * (count(res, "lines") - count(trial, "lines"))
+}
+
+# The early breaks of a pass whose mark, on the finished verbal lines, stands in the first word of a printed
+# line that would fit behind the line above.
+.search_early_break_find <- function(log, rendered_cache, ann, anchor_chars, width) {
+	if (is.null(log) || nrow(log) == 0L || !is.finite(width)) return(NULL)
+	keep <- logical(nrow(log))
+	for (k in seq_len(nrow(log))) {
+		row <- log$row[k]
+		cache <- if (row <= length(rendered_cache)) rendered_cache[[row]] else NULL
+		if (is.null(cache) || is.null(cache$positions)) next
+		hit <- cache$positions[cache$positions$char == log$char[k], , drop = FALSE]
+		if (nrow(hit) == 0L) next
+		pad <- nchar(ann$prefix_cont[row])
+		at <- hit$line[1]
+		line <- helper_text_graphemes_split(stringr::str_trim(cache$lines[at], side = "right"))
+		# the fold across the break was unfolded: the mark that was asked ends the line above, its other half begins this one
+		if (hit$col[1] == length(line) && at < length(cache$lines)) {
+			below <- helper_text_graphemes_split(cache$lines[at + 1L])
+			if (length(below) > pad && identical(.mark_kind(below[pad + 1L]), .mark_kind(log$char[k]))) {
+				at <- at + 1L
+				line <- below
+				hit$col[1] <- pad + 1L
+			}
+		}
+		if (at < 2L) next
+		ahead <- if (hit$col[1] - 1L > pad) line[(pad + 1L):(hit$col[1] - 1L)] else character(0)
+		if (any(stringr::str_detect(ahead, "^\\s$"))) next
+		above <- stringr::str_trim(cache$lines[at - 1L], side = "right")
+		keep[k] <- nchar(above) + 1L + length(line) - pad <= width
+	}
+	if (!any(keep)) return(NULL)
+	log[keep, , drop = FALSE]
+}
+
+# TRUE when the early break at this mark is not to be set (asked by the pass where it sets early breaks).
+.search_early_break_off <- function(main_row, char, early_off) {
+	!is.null(early_off) && any(early_off$row == main_row & early_off$char == char)
+}
+
+# The pass notes every early break it sets (row and mark), for .search_early_break_find().
+.search_early_break_note <- function(main_row, chars) {
+	if (length(chars) == 0L) return(invisible(NULL))
+	if (!is.null(.PASS$notes)) .PASS$notes[[length(.PASS$notes) + 1L]] <- list(main_row = main_row, chars = chars)
+	known <- .MARK$early_log
+	new <- data.frame(row = main_row, char = unique(chars), stringsAsFactors = FALSE)
+	new <- new[!paste(new$row, new$char) %in% paste(known$row, known$char), , drop = FALSE]
+	.MARK$early_log <- rbind(known, new)
+	invisible(NULL)
+}
+
+# ===== THE THREE SEARCHES ON THE LAYER LINES =====
+# They run one after the other, each on the print the one before it kept. .search_split() asks its breaks in
+# the same table as .search_wrap() (mark_breaks): both are breaks in front of a mark, and the breaks that
+# .search_wrap() and .search_overlap_edge() won stay set while the next search runs.
+.search_layer_lines <- function(pass, asks, width, mondada) {
+	res <- .search_shrink(pass, asks)
+	step <- .search_wrap(res, pass, asks, width = width, mondada = mondada)
+	step <- .search_overlap_edge(step$res, pass, step$asks, width = width, mondada = mondada)
+	step <- .search_split(step$res, pass, step$asks, width = width, mondada = mondada)
+	step$res
+}
+
+# ===== SEARCH: A DESCRIPTION ON TWO ROWS =====
+# Seeks:   a description printed on two rows without a rectangle: its rest hung under its start, in mondada
+#          also a second row made for its closing mark (.search_wrap_find()).
+# Asks:    the verbal line breaks in front of the mark that opens the description (mark_breaks, read by
+#          .search_wrap_asked()). Where that gains nothing, in mondada a second try for the same mark: the
+#          verbal line breaks in front of the word with the CLOSING mark. A description longer than any line
+#          then goes on under the next verbal line and ends there at its mark.
+# Accepts: first try - fewer descriptions on two rows, and not more pauses alone on a line.
+#          second try - fewer wrapped rows and fewer descriptions on two rows, not more lines beyond the
+#          width, not more pauses alone (a rest that then hangs under its start is no gain).
+# Limit:   6 rounds in gat, 8 in mondada, one mark a round; a mark tried in vain is not found again.
+# Rule:    user rule i (26.12.2026, 208_034 line 67): without a rectangle a description is not set on two
+#          lines, the verbal line breaks earlier. "Not more pauses alone": user 28.12.2026 (211_008).
+#          Settings: the second try (fitted on cases: 206_010, 702_001) and the limits 6 and 8.
+.search_wrap <- function(res, pass, asks, width, mondada) {
+	count <- function(a, what) .print_count(a, what, width = width, mondada = mondada)
+	vain <- NULL
+	for (round in seq_len(if (mondada) 8L else 6L)) {
+		found <- .search_wrap_find(res, mondada, vain)
+		if (is.null(found)) break
+		known <- asks$mark_breaks
+		found <- found[!paste(found$row, found$char, found$n) %in% paste(known$row, known$char, known$n), , drop = FALSE]
+		if (nrow(found) == 0L) break
+		asked <- found[1, , drop = FALSE]
+		trial_asks <- asks
+		trial_asks$mark_breaks <- rbind(known, asked)
+		trial <- tryCatch(.search_shrink(pass, trial_asks), error = function(e) NULL)
+		if (!is.null(trial) && count(trial, "two_rows") < count(res, "two_rows") &&
+		    count(trial, "pause_alone") <= count(res, "pause_alone")) {
+			res <- trial
+			asks <- trial_asks
+			next
+		}
+		if (mondada && !is.na(asked$close_n)) {
+			asked$kind <- "close"
+			trial_asks$mark_breaks <- rbind(known, asked)
+			trial <- tryCatch(.search_shrink(pass, trial_asks), error = function(e) NULL)
+			if (!is.null(trial) && count(trial, "wrapped") < count(res, "wrapped") &&
+			    count(trial, "two_rows") < count(res, "two_rows") && count(trial, "wide") <= count(res, "wide") &&
+			    count(trial, "pause_alone") <= count(res, "pause_alone")) {
+				res <- trial
+				asks <- trial_asks
+				next
+			}
+		}
+		vain <- rbind(vain, found[1, , drop = FALSE])
+	}
+	list(res = res, asks = asks)
+}
+
+# The marks that open a description printed on two rows: verbal row, character, place in the printed row; and
+# the mark that closes it on the second row with its place in the same verbal line.
+.search_wrap_find <- function(res, mondada, vain = NULL) {
+	marks <- setdiff(unique(unlist(strsplit(res$align_chars[!is.na(res$align_chars)], ""))), "[")
+	ref_main <- attr(res, "ref_main")
+	if (length(marks) == 0L || is.null(ref_main) || is.null(res$hang_lines)) return(NULL)
+	out <- list()
+	# a second row made for a closing mark (the description is longer than the room between its marks) counts like
+	# a rest hung under its start: both are a description on two rows
+	kept <- .wrap_lines_kept(res)
+	two_rows <- lapply(seq_len(nrow(res)), function(i) {
+		sort(unique(c(res$hang_lines[[i]], if (is.null(res$wrap_lines) || !mondada) NULL else kept[[i]])))
+	})
+	for (i in which(lengths(two_rows) > 0L)) {
+		r <- ref_main[i]
+		# a description that prints as a rectangle (typed sign, or the option without a sign) has two rows by rule
+		sign_lines <- if (is.null(res$rect_sign_lines)) NA_integer_ else res$rect_sign_lines[i]
+		as_rectangle <- if (is.na(sign_lines)) as.integer(getOption("act.layout.rectangle.max.lines", 1L)) >= 2L else sign_lines >= 2L
+		if (is.na(r) || isTRUE(res$plain_rectangle[i]) || isTRUE(as_rectangle)) next
+		for (line in two_rows[[i]]) {
+			if (line < 2L || line > length(res$rendered_lines[[i]])) next
+			g <- helper_text_graphemes_split(res$rendered_lines[[i]][line - 1L])
+			opens <- which(g %in% marks & c(g[-1], " ") != " " & !(c(g[-1], " ") %in% marks))
+			if (length(opens) == 0L) next
+			at <- opens[length(opens)]
+			main <- lapply(res$rendered_lines[[r]], helper_text_graphemes_split)
+			cols <- which(g %in% marks); where <- which(vapply(main, function(m) length(m) >= at && all(m[cols] == g[cols]), logical(1)))
+			if (length(where) != 1L) next
+			n <- sum(unlist(main[seq_len(where - 1L)]) == g[at]) + sum(main[[where]][seq_len(at)] == g[at])
+			# the mark that closes it, on the second row, and its place in the same verbal line
+			below <- helper_text_graphemes_split(res$rendered_lines[[i]][line])
+			shut <- which(below %in% marks)[1]
+			close_n <- if (!is.na(shut) && shut <= length(main[[where]]) && identical(main[[where]][shut], below[shut])) {
+				sum(unlist(main[seq_len(where - 1L)]) == below[shut]) + sum(main[[where]][seq_len(shut)] == below[shut])
+			} else {
+				NA_integer_
+			}
+			out[[length(out) + 1L]] <- data.frame(row = r, char = g[at], n = n, kind = "open",
+				close_char = if (is.na(shut)) NA_character_ else below[shut], close_n = close_n,
+				wrap = !(line %in% res$hang_lines[[i]]), stringsAsFactors = FALSE)
+		}
+	}
+	if (length(out) == 0L) return(NULL)
+	found <- unique(do.call(rbind, out))
+	skip <- vain
+	found <- found[!paste(found$row, found$char, found$n) %in% paste(skip$row, skip$char, skip$n), , drop = FALSE]
+	if (nrow(found) == 0L) NULL else found
+}
+
+# The breaks asked for one verbal row (read by the pass where it sets early breaks).
+.search_wrap_asked <- function(main_row, mark_breaks) {
+	if (is.null(mark_breaks)) return(data.frame(row = integer(0), char = character(0), n = integer(0), kind = character(0),
+	                                            close_char = character(0), close_n = integer(0), stringsAsFactors = FALSE))
+	mark_breaks[mark_breaks$row == main_row, , drop = FALSE]
+}
+
+# ===== SEARCH: A LINE UNDER AN OVERLAP BRACKET BEYOND THE WIDTH =====
+# Seeks:   an overlap bracket near the right edge (.search_overlap_edge_find()): its partner row carries a
+#          layer line beyond the width; or the turn breaks behind it while a description opened in the bracket
+#          goes on under the next line; or the turn breaks between two brackets of one partner row, so that
+#          this row is torn over two lines. In gat only the last case is asked.
+# Asks:    the turn above breaks in front of the word with the opening bracket, so the overlap begins a new
+#          line (bracket_breaks, set by .search_overlap_edge_apply() like a typed break).
+# Accepts: not more lines beyond the width; for a torn partner row only when the print gets shorter; and
+#          then either fewer lines beyond the width, or the bracket is no longer found while the print is not
+#          longer and has not more descriptions on two rows.
+# Limit:   4 rounds, one bracket a round; a bracket tried in vain is not asked again.
+# Rule:    user 27.12.2026 (208_001 line 07: a layer line 66 wide, without its end under the bracket).
+#          Settings: the conditions beside "not more lines beyond the width" and the limit, fitted on cases:
+#          1101_005 (grew by two lines), 211_002 (three pieces instead of two), nccsp05_005.
+.search_overlap_edge <- function(res, pass, asks, width, mondada) {
+	count <- function(a, what) .print_count(a, what, width = width, mondada = mondada)
+	torn_only <- !mondada
+	vain <- character(0)
+	for (round in seq_len(4L)) {
+		found <- .search_overlap_edge_find(res, width, torn_only)
+		if (is.null(found)) break
+		known <- asks$bracket_breaks
+		found <- found[!paste(found$row, found$n) %in% c(paste(known$row, known$n), vain), , drop = FALSE]
+		if (nrow(found) == 0L) break
+		trial_asks <- asks
+		trial_asks$bracket_breaks <- rbind(known, found[1, , drop = FALSE])
+		trial <- tryCatch(.search_shrink(pass, trial_asks), error = function(e) NULL)
+		if (!is.null(trial) && count(trial, "wide") <= count(res, "wide") &&
+		    (!isTRUE(found$torn[1]) || count(trial, "lines") < count(res, "lines"))) {
+			left <- .search_overlap_edge_find(trial, width, torn_only)
+			if (count(trial, "wide") < count(res, "wide") ||
+			    ((is.null(left) || !any(left$row == found$row[1] & left$n == found$n[1])) &&
+			     count(trial, "lines") <= count(res, "lines") && count(trial, "two_rows") <= count(res, "two_rows"))) {
+				res <- trial
+				asks <- trial_asks
+				next
+			}
+		}
+		vain <- c(vain, paste(found$row[1], found$n[1]))
+	}
+	list(res = res, asks = asks)
+}
+
+# The overlap brackets to ask (see "Seeks" above): row of the turn above, number of the opening bracket in it,
+# and whether the partner row is torn.
+.search_overlap_edge_find <- function(res, width, torn_only = FALSE) {
+	if (!is.finite(width) || is.null(res$anchor_specs)) return(NULL)
+	out <- list()
+	torn <- list()
+	for (i in which(!(res$is_main %in% TRUE) & !torn_only)) {
+		if (!any(nchar(res$rendered_lines[[i]]) > width)) next
+		specs <- res$anchor_specs[[i]]
+		if (!is.data.frame(specs) || nrow(specs) == 0L) next
+		for (r in unique(specs$source_row[!is.na(specs$source_row)])) {
+			if (!isTRUE(res$is_main[r]) || !startsWith(stringr::str_trim(res$text[r]), "[")) next
+			own <- res$anchor_specs[[r]]
+			if (!is.data.frame(own) || nrow(own) == 0L) next
+			hit <- which(own$char == "[" & own$occurrence == 1L & !is.na(own$target_col) & !is.na(own$source_row) & !is.na(own$source_occurrence))
+			if (length(hit) != 1L || !isTRUE(res$is_main[own$source_row[hit]])) next
+			out[[length(out) + 1L]] <- data.frame(row = own$source_row[hit], n = own$source_occurrence[hit])
+		}
+	}
+	# ... and the overlap brackets behind which the turn breaks while a description that opens in the bracket goes on
+	# under the next line of the turn: the partner row stands between the two halves of the description and of the
+	# annotation ("baj[o% los]" / "[S%\u00cd.  ]" / "HOM%bros,", 208_001)
+	for (r in which(res$is_main %in% TRUE & !torn_only)) {
+		own <- res$anchor_specs[[r]]
+		if (!is.data.frame(own) || nrow(own) == 0L || !startsWith(stringr::str_trim(res$text[r]), "[")) next
+		hit <- which(own$char == "[" & own$occurrence == 1L & !is.na(own$target_col) & !is.na(own$target_line) &
+		             !is.na(own$source_row) & !is.na(own$source_occurrence))
+		if (length(hit) != 1L || !isTRUE(res$is_main[own$source_row[hit]])) next
+		turn <- own$source_row[hit]
+		for (i in which(!(res$is_main %in% TRUE) & !(res$align_mode %in% "point"))) {
+			specs <- res$anchor_specs[[i]]
+			if (!is.data.frame(specs) || nrow(specs) < 2L) next
+			specs <- specs[!is.na(specs$source_row) & specs$source_row == turn & !is.na(specs$target_line) & !is.na(specs$target_col), , drop = FALSE]
+			opens <- specs$target_line == own$target_line[hit] & specs$target_col > own$target_col[hit] & specs$type %in% c("open", "both")
+			if (any(opens) && any(specs$target_line == own$target_line[hit] + 1L & specs$type %in% c("close", "both"))) {
+				out[[length(out) + 1L]] <- data.frame(row = turn, n = own$source_occurrence[hit])
+			}
+		}
+	}
+	# ... and the turn that breaks between two overlap brackets (at a latch: 'beBIEN[do-]=' / '=[SAbes; ...]'): the partner
+	# row follows both lines, and an annotation that fits one line stands on two, its translation in narrow pieces
+	# (nccsp05_005 '[hay]' / '[mucha gente muy FRIki.]'). The turn breaks in front of the word with its first bracket.
+	for (r in which(res$is_main %in% TRUE)) {
+		own <- res$anchor_specs[[r]]
+		if (!is.data.frame(own) || nrow(own) < 2L || length(res$rendered_lines[[r]]) < 2L || !startsWith(stringr::str_trim(res$text[r]), "[")) next
+		if (nchar(res$prefix_cont[r]) + nchar(stringr::str_squish(res$content[r])) > width) next
+		own <- own[own$char == "[" & !is.na(own$target_line) & !is.na(own$source_row) & !is.na(own$source_occurrence), , drop = FALSE]
+		if (nrow(own) < 2L || length(unique(own$source_row)) != 1L || !isTRUE(res$is_main[own$source_row[1]])) next
+		if (length(unique(own$target_line)) < 2L) next
+		first <- which.min(own$occurrence)
+		torn[[length(torn) + 1L]] <- data.frame(row = own$source_row[first], n = own$source_occurrence[first])
+	}
+	found <- if (length(out) == 0L) NULL else unique(do.call(rbind, out))
+	torn <- if (length(torn) == 0L) NULL else unique(do.call(rbind, torn))
+	if (!is.null(torn) && !is.null(found)) torn <- torn[!paste(torn$row, torn$n) %in% paste(found$row, found$n), , drop = FALSE]
+	if (!is.null(found)) found$torn <- FALSE
+	if (!is.null(torn) && nrow(torn) > 0L) { torn$torn <- TRUE; found <- rbind(found, torn) }
+	found
+}
+
+# The breaks asked by .search_overlap_edge(), set like a typed break in front of the word with the bracket (a
+# latch sign in front of the word stays on the upper line). Never inside an overlap bracket or a parenthesis.
+.search_overlap_edge_apply <- function(ann, asked) {
+	if (is.null(asked) || nrow(asked) == 0L) return(ann)
+	for (k in seq_len(nrow(asked))) {
+		row <- asked$row[k]
+		if (row > nrow(ann) || !isTRUE(ann$is_main[row])) next
+		for (column in intersect(c("content", "text"), names(ann))) {
+			if (is.na(ann[[column]][row])) next
+			graphemes <- helper_text_graphemes_split(ann[[column]][row])
+			position <- which(graphemes == "[")[asked$n[k]]
+			if (is.na(position)) next
+			start <- position
+			while (start > 1L && !graphemes[start - 1L] %in% c(" ", HARD_BREAK_CHAR, "=")) start <- start - 1L
+			if (start <= 1L || graphemes[start - 1L] == HARD_BREAK_CHAR) next
+			before <- graphemes[seq_len(start - 1L)]
+			if (!any(stringr::str_detect(before, "[\\p{L}\\p{N}]")) || sum(before == "[") > sum(before == "]") ||
+			    sum(before == "(") > sum(before == ")")) next
+			ann[[column]][row] <- paste(append(graphemes, HARD_BREAK_CHAR, after = start - 1L), collapse = "")
+		}
+	}
+	ann
+}
+
+# ===== SEARCH: A DESCRIPTION UNDER TWO LINES OF TALK =====
+# Seeks:   a description whose words stand under two lines of its verbal row, the opening mark at the end of
+#          the upper line and the closing mark in the lower one, although the words fit on one line
+#          ('+zoomt->' / 'ran+', 1803_001; .search_split_find()). Its rest is no hung line, so .search_wrap()
+#          does not see it.
+# Asks:    the verbal line breaks in front of the opening mark (mark_breaks, as .search_wrap()).
+# Accepts: fewer such descriptions, and none of these counts is higher: two_rows, unpaired, wide,
+#          lone_marks; no layer row with more rests than before; not more pauses alone. Which descriptions
+#          are split is not compared, only how many: a break doubles the mark at its seam, and the marks
+#          behind it count one further.
+# Limit:   6 rounds, one mark a round; a mark tried in vain is not asked again.
+# Rule:    no user rule; rule 2.3 does not ask for this break (the first word fits, the description is
+#          shorter than ten characters). A setting, fitted on cases: 1803_001, 1202_001, 211_008, 706_002,
+#          208_001, 203_023.
+.search_split <- function(res, pass, asks, width, mondada) {
+	count <- function(a, what) .print_count(a, what, width = width, mondada = mondada)
+	# what the break must not cost
+	cost <- function(a) c(count(a, "two_rows"), count(a, "unpaired"), count(a, "wide"), count(a, "lone_marks"))
+	vain <- character(0)
+	for (round in seq_len(6L)) {
+		found <- .search_split_find(res, width)
+		if (is.null(found)) break
+		known <- asks$mark_breaks
+		found <- found[!paste(found$row, found$char, found$n) %in% c(paste(known$row, known$char, known$n), vain), , drop = FALSE]
+		if (nrow(found) == 0L) break
+		trial_asks <- asks
+		trial_asks$mark_breaks <- rbind(known, data.frame(found[1, c("row", "char", "n"), drop = FALSE], kind = "open",
+			close_char = NA_character_, close_n = NA_integer_, wrap = FALSE, stringsAsFactors = FALSE))
+		trial <- tryCatch(.search_shrink(pass, trial_asks), error = function(e) NULL)
+		if (is.null(trial) || count(trial, "split") >= count(res, "split") || any(cost(trial) > cost(res)) ||
+		    .print_rests_more(trial, res) || count(trial, "pause_alone") > count(res, "pause_alone")) {
+			vain <- c(vain, paste(found$row[1], found$char[1], found$n[1]))
+			next
+		}
+		res <- trial
+		asks <- trial_asks
+	}
+	list(res = res, asks = asks)
+}
+
+# The marks that open such a description: verbal row, character, place in the printed row (as
+# .search_wrap_find()).
+.search_split_find <- function(res, width) {
+	marks <- setdiff(unique(unlist(strsplit(res$align_chars[!is.na(res$align_chars)], ""))), "[")
+	ref_main <- attr(res, "ref_main")
+	if (length(marks) == 0L || is.null(ref_main) || !is.finite(width)) return(NULL)
+	out <- list()
+	for (i in which(!(res$is_main %in% TRUE) & res$align_mode %in% "bracket")) {
+		lines <- res$rendered_lines[[i]]
+		specs <- res$anchor_specs[[i]]
+		if (length(lines) < 2L || isTRUE(res$plain_rectangle[i]) || !is.data.frame(specs)) next
+		pad <- nchar(res$prefix_cont[i])
+		# the verbal rows that hold the marks of this row (a layer of one person under the talk of another)
+		sources <- unique(specs$source_row[!is.na(specs$target_col)])
+		for (line in seq_len(length(lines) - 1L)) {
+			if ((line + 1L) %in% res$hang_lines[[i]]) next
+			g <- helper_text_graphemes_split(stringr::str_remove(stringr::str_trim(lines[line], side = "right"), "(?<=->)l\\.[0-9]+$"))
+			low <- helper_text_graphemes_split(lines[line + 1L])
+			count <- length(g)
+			if (count < pad + 4L || length(low) <= pad || !identical(g[(count - 1L):count], c("-", ">"))) next
+			if (!stringr::str_detect(g[count - 2L], "^[\\p{L}\\p{N}]$") || !stringr::str_detect(low[pad + 1L], "^[\\p{L}\\p{N}]$")) next
+			at <- max(c(0L, which(g %in% marks)))
+			close <- which(low %in% marks)[1]
+			close_mark <- low[close]
+			rest <- if (is.na(close) || close <= pad + 1L) character(0) else low[(pad + 1L):(close - 1L)]
+			# the rest may be wider than the room in front of the closing mark: it stands on a row of its own with an arrow and
+			# the mark follows on a row of fill ('lehnt sich nach->' / 'vorne zum SP->' / '----------' + mark, 1202_003)
+			if (is.na(close) && line + 2L <= length(lines) && length(low) > pad + 2L && identical(low[(length(low) - 1L):length(low)], c("-", ">"))) {
+				fill <- helper_text_graphemes_split(lines[line + 2L])
+				shut <- which(fill %in% marks)[1]
+				if (!is.na(shut) && shut > pad + 1L && all(fill[(pad + 1L):(shut - 1L)] %in% c("-", "=", " "))) {
+					close <- shut
+					close_mark <- fill[shut]
+					rest <- low[(pad + 1L):(length(low) - 2L)]
+				}
+			}
+			if (at <= pad || is.na(close) || at == count - 2L) next
+			words <- stringr::str_remove(paste(c(g[(at + 1L):(count - 2L)], " ", rest), collapse = ""), "-+$")
+			if (stringr::str_detect(words, "[-.,]{2}") || pad + nchar(stringr::str_trim(words)) + 2L > width) next
+			cols <- which(g %in% marks)
+			hit <- NULL
+			for (r in sources) {
+				main <- lapply(res$rendered_lines[[r]], helper_text_graphemes_split)
+				where <- which(vapply(main, function(m) length(m) >= at && all(m[cols] == g[cols]), logical(1)))
+				if (length(where) != 1L) next
+				below <- if (where < length(main)) main[[where + 1L]] else character(0)
+				if (length(below) < close || below[close] != close_mark) {
+					# the closing mark stands in another verbal row, the row of a pause or the next line of talk: the words
+					# came apart under two numbered lines all the same (1202_001 '+dreht SP zu->' / 'Fil---+'; also with a line of
+					# the same row between them, 706_002 '%arms bwd->' / '+estiRAdos;+#' / 'horizontally%')
+					other <- unlist(res$rendered_lines[setdiff(sources, r)])
+					if (!any(stringr::str_sub(other, close, close) == close_mark)) next
+				}
+				n <- sum(unlist(main[seq_len(where - 1L)]) == g[at]) + sum(main[[where]][seq_len(at)] == g[at])
+				hit <- rbind(hit, data.frame(row = r, char = g[at], n = n, stringsAsFactors = FALSE))
+			}
+			if (!is.null(hit) && nrow(hit) == 1L) out[[length(out) + 1L]] <- hit
+		}
+	}
+	if (length(out) == 0L) return(NULL)
+	unique(do.call(rbind, out))
+}
+
+# ===== SEARCH: FILL IN FRONT OF A CLOSING MARK IS GIVEN BACK =====
+# Seeks:   fill dashes of a layer line in front of its closing mark, where the verbal line has at least two
+#          blanks in front of that mark: room that was measured before a line break and is no longer needed
+#          (.search_shrink_find(), asked of the first print only).
+# Asks:    the blanks in the verbal line are taken out, as many as there are dashes and at least one stays
+#          (fill_back, read by .search_shrink_apply() at the end of every round of the pass).
+# Accepts: not more lines, and less fill of this kind left in the print.
+# Limit:   the first 8 candidates, each tried once on top of those kept.
+# Rule:    card AL-CONT-LEAD (user 26.12.2026, 210_004). Settings: the 8 and "at least two blanks".
+.search_shrink <- function(pass, asks) {
+	res <- pass(asks)
+	hints <- .search_shrink_find(res)
 	if (is.null(hints)) return(res)
-	n_lines <- function(a) sum(lengths(a$rendered_lines))
 	taken <- NULL
 	for (h in seq_len(min(nrow(hints), 8L))) {
-		.PROBE$shrink <- rbind(taken, hints[h, , drop = FALSE])
-		again <- tryCatch(.align_and_render_once_0(...), error = function(e) NULL)
-		.PROBE$shrink <- NULL
-		if (nzchar(Sys.getenv("DBG7"))) { cat("TRY", unlist(hints[h, ]), "lines", n_lines(res), if (is.null(again)) NA else n_lines(again), "\n"); if (!is.null(again)) { l <- again$rendered_lines[[hints$row[h]]]; cat(grep("VOY\\. +[|]", l, value = TRUE), sep = "\n") } }
-		if (is.null(again) || n_lines(again) > n_lines(res)) next
-		rest <- .probe_shrink_find(again)
-		old <- .probe_shrink_find(res)
+		trial_asks <- asks
+		trial_asks$fill_back <- rbind(taken, hints[h, , drop = FALSE])
+		trial <- tryCatch(pass(trial_asks), error = function(e) NULL)
+		if (is.null(trial) || .print_count(trial, "lines") > .print_count(res, "lines")) next
+		rest <- .search_shrink_find(trial)
+		old <- .search_shrink_find(res)
 		if (!is.null(rest) && sum(rest$n) >= sum(old$n)) next
-		if (nzchar(Sys.getenv('DBG7'))) print(hints[h, ])
 		taken <- rbind(taken, hints[h, , drop = FALSE])
-		res <- again
+		res <- trial
 	}
 	res
 }
-.probe_shrink_find <- function(res) {
+
+# The candidates: verbal row, mark, the word in front of the blanks, and how many blanks to take out.
+.search_shrink_find <- function(res) {
 	marks <- unique(unlist(strsplit(res$align_chars[!is.na(res$align_chars)], "")))
 	marks <- setdiff(marks, "[")
 	ref_main <- attr(res, "ref_main")
@@ -14129,7 +15948,6 @@ report_render_warnings <- function(result, transcript_name = "") {
 						occurrence = sum(c(before, m[seq_len(left)]) == m[left]),
 						n = min(dashes, blanks - 1L), stringsAsFactors = FALSE))
 				}
-				if (nzchar(Sys.getenv("DBG8"))) cat("F", i, r, at, dashes, if (is.null(hit)) 0 else nrow(hit), "[", line, "]\n")
 				if (!is.null(hit)) out[[length(out) + 1L]] <- hit
 			}
 		}
@@ -14139,8 +15957,10 @@ report_render_warnings <- function(result, transcript_name = "") {
 	out <- out[order(out$row, out$char, out$occurrence, out$n), , drop = FALSE]
 	out[!duplicated(out[c("row", "char", "word", "occurrence")]), , drop = FALSE]
 }
-.probe_shrink_apply <- function(ann, marks) {
-	hints <- .PROBE$shrink
+
+# The hints applied to the working text of the pass. A hint is applied only where its word, blanks and mark
+# are found exactly once in the row; otherwise it is passed over.
+.search_shrink_apply <- function(ann, marks, hints) {
 	if (is.null(hints)) return(ann)
 	for (h in seq_len(nrow(hints))) {
 		r <- hints$row[h]
@@ -14155,10 +15975,44 @@ report_render_warnings <- function(result, transcript_name = "") {
 	}
 	ann
 }
-# Probe (AL-RULES-BUILD f/g): a single mark in the middle of a layer row closes one description and opens
+
+# A description that opens at a mark in the overlapped talk of one speaker ("[S%\u00cd.]") and closes at a mark in the turn
+# of the other, which is printed above: its end stood above its start. The same moment is typed in the overlap bracket
+# of that turn too ("baj[o% los] HOM%bros,"): the opening is bound there, and the description stands whole under one
+# line (user 27.12.2026, 208_001). The mark in the overlapped talk stays as typed.
+.overlap_open_to_turn <- function(ann, mm_matches) {
+	if (is.null(mm_matches) || nrow(mm_matches) == 0L) return(mm_matches)
+	extra <- attributes(mm_matches)[setdiff(names(attributes(mm_matches)), c("names", "row.names", "class"))]
+	for (layer_row in unique(mm_matches$layer_row)) {
+		if (isTRUE(ann$is_main[layer_row]) || identical(ann$align_mode[layer_row], "point")) next
+		mine <- which(mm_matches$layer_row == layer_row)
+		if (length(mine) != 2L || mm_matches$char[mine[1]] != mm_matches$char[mine[2]]) next
+		open <- mine[which.min(mm_matches$layer_occurrence[mine])]
+		close <- setdiff(mine, open)
+		partner <- mm_matches$main_row[open]
+		turn <- mm_matches$main_row[close]
+		if (partner == turn || !isTRUE(ann$is_main[partner]) || !isTRUE(ann$is_main[turn])) next
+		if (!startsWith(stringr::str_trim(ann$content[partner]), "[")) next
+		if (!isTRUE(ann$startsec[turn] <= ann$startsec[partner] && ann$endsec[turn] >= ann$startsec[partner])) next
+		char <- mm_matches$char[open]
+		graphemes <- helper_text_graphemes_split(ann$content[turn])
+		at <- which(graphemes == char)
+		inside <- cumsum(graphemes == "[") > cumsum(graphemes == "]")
+		taken <- mm_matches$main_occurrence[mm_matches$main_row == turn & mm_matches$char == char]
+		free <- which(inside[at] & !(seq_along(at) %in% taken) & seq_along(at) < mm_matches$main_occurrence[close])
+		if (length(free) == 0L) next
+		mm_matches$main_row[open] <- turn
+		mm_matches$main_occurrence[open] <- max(free)
+	}
+	for (name in names(extra)) attr(mm_matches, name) <- extra[[name]]
+	mm_matches
+}
+
+# ===== STEPS OF THE PASS AT A LINE EDGE =====
+# A single mark in the middle of a layer row closes one description and opens
 # the next. Where its verbal mark stands at a line edge, the layer mark is written twice, so that the seam
 # logic ends the upper line and begins the lower one with it.
-.probe_seams_single <- function(ann, ann_base, mm, fold, preliminary, anchor_chars) {
+.seam_marks_twice <- function(ann, ann_base, mm, fold, preliminary, anchor_chars) {
 	out <- NULL
 	if (is.null(preliminary) || is.null(mm) || nrow(mm) == 0L) return(out)
 	marks <- setdiff(anchor_chars, "[")
@@ -14195,9 +16049,11 @@ report_render_warnings <- function(result, transcript_name = "") {
 	}
 	if (is.null(out)) return(out)
 	out <- out[!duplicated(out), , drop = FALSE]
-	out[order(out$layer_row, .mark_kind(out$char), -.mark_places(lapply(ann_base$content, function(x) if (is.na(x)) character(0) else helper_text_graphemes_split(x)), out$layer_row, out$char, out$k)), , drop = FALSE]
+	graphemes_by_row <- lapply(ann_base$content, function(x) if (is.na(x)) character(0) else helper_text_graphemes_split(x))
+	out[order(out$layer_row, .mark_kind(out$char), -.mark_places(graphemes_by_row, out$layer_row, out$char, out$k)), , drop = FALSE]
 }
-.probe_seam_double <- function(ann, mm, lr, char, k) {
+
+.seam_mark_twice <- function(ann, mm, lr, char, k) {
 	mine <- which(mm$layer_row == lr & mm$char == char & mm$layer_occurrence == k)
 	if (length(mine) != 1L) return(list(ann = ann, mm = mm))
 	for (field in intersect(c("content", "text"), names(ann))) {
@@ -14211,409 +16067,45 @@ report_render_warnings <- function(result, transcript_name = "") {
 	copy$layer_occurrence <- k + 1L
 	list(ann = ann, mm = rbind(mm, copy))
 }
-# Probe: a mark that starts a line needs no blank behind it (user 14.08.2026); taken out before the spans are
+
+# A mark that starts a line needs no blank behind it (user 14.08.2026); taken out before the spans are
 # measured, so that the fill for the descriptions is counted without it.
-.probe_edge_blanks <- function(ann, marks) {
+.edge_blanks_take <- function(ann, marks) {
 	cls <- paste0("[", paste(stringr::str_escape(c(setdiff(marks, "["), "=")), collapse = ""), "]")
 	main <- which(ann$is_main %in% TRUE & !is.na(ann$text))
-	ann$text[main] <- stringr::str_replace_all(ann$text[main], paste0("(", HARD_BREAK_CHAR, cls, "+) (?=[^\\s])"), "\\1")
+	ann <- .edge_blanks_back(ann)
+	pattern <- paste0("(", HARD_BREAK_CHAR, cls, "+) (?=[^\\s])")
+	for (r in main[stringr::str_detect(ann$text[main], pattern)]) {
+		found <- stringr::str_locate_all(ann$text[r], pattern)[[1]]
+		for (k in seq_len(nrow(found))) {
+			# (a latch sign alone is no mark of one place: '=word' is typed so elsewhere)
+			if (!stringr::str_detect(stringr::str_sub(ann$text[r], found[k, 1] + 1L, found[k, 2] - 1L), "[^=]")) next
+			key <- paste(r, stringr::str_sub(ann$text[r], found[k, 1] + 1L, found[k, 2] - 1L),
+				stringr::str_extract(stringr::str_sub(ann$text[r], found[k, 2] + 1L), "^[^\\s]{1,6}"), sep = "\u0001")
+			.MARK$edge_blanks <- union(.MARK$edge_blanks, key)
+		}
+	}
+	ann$text[main] <- stringr::str_replace_all(ann$text[main], pattern, "\\1")
 	ann
 }
 
-# ===== AN EARLY BREAK WITHOUT NEED IS TAKEN BACK =====
-# The early break (rule 2.3) is asked on a layout that the later steps change: the room for a translation
-# starts a new line further left, a widening moves the line, and the mark that had no room behind it then
-# begins a line that would fit behind the line above (706_002 'para' / 'aBAjo', 240_005 '(0.6)' / 'BIEN').
-# Taken back inside a pass it comes again: the fold across the break is unfolded in the next round and the
-# break is then one of the unfolded mark. So the finished print is asked: a mark with an early break that begins
-# a line which fits behind the line above is not asked again, and the pass runs once more; the print without
-# the break stays only when it is shorter and no rule is broken more often than before.
-.align_and_render_once <- function(...) {
-	.PROBE$early_off <- NULL
-	on.exit({ .PROBE$early_off <- NULL; .PROBE$early_log <- NULL }, add = TRUE)
-	res <- .align_and_render_once_2(...)
-	width <- list(...)[[2L]]
-	tried <- character(0)
-	taken <- NULL
-	for (round in seq_len(6L)) {
-		found <- attr(res, "early_found")
-		if (!is.null(found)) found <- found[!paste(found$row, found$char) %in% tried, , drop = FALSE]
-		if (is.null(found) || nrow(found) == 0L) break
-		tried <- c(tried, paste(found$row[1], found$char[1]))
-		.PROBE$early_off <- rbind(taken, found[1, , drop = FALSE])
-		again <- tryCatch(.align_and_render_once_2(...), error = function(e) NULL)
-		if (is.null(again) || .early_print_worse(again, res, width)) { .PROBE$early_off <- taken; next }
-		taken <- .PROBE$early_off
-		res <- again
-	}
-	attr(res, "early_found") <- NULL
-	res
-}
-.early_break_off <- function(main_row, char) {
-	off <- .PROBE$early_off
-	!is.null(off) && any(off$row == main_row & off$char == char)
-}
-.early_break_note <- function(main_row, chars) {
-	if (length(chars) == 0L) return(invisible(NULL))
-	known <- .PROBE$early_log
-	new <- data.frame(row = main_row, char = unique(chars), stringsAsFactors = FALSE)
-	new <- new[!paste(new$row, new$char) %in% paste(known$row, known$char), , drop = FALSE]
-	.PROBE$early_log <- rbind(known, new)
-	invisible(NULL)
-}
-# The early breaks of a pass whose mark, on the finished verbal lines, stands in the first word of a printed
-# line that would fit behind the line above.
-.early_breaks_needless <- function(log, rendered_cache, ann, anchor_chars, width) {
-	if (is.null(log) || nrow(log) == 0L || !is.finite(width)) return(NULL)
-	keep <- logical(nrow(log))
-	for (k in seq_len(nrow(log))) {
-		row <- log$row[k]
-		cache <- if (row <= length(rendered_cache)) rendered_cache[[row]] else NULL
-		if (is.null(cache) || is.null(cache$positions)) next
-		hit <- cache$positions[cache$positions$char == log$char[k], , drop = FALSE]
-		if (nrow(hit) == 0L) next
-		pad <- nchar(ann$prefix_cont[row])
-		at <- hit$line[1]
-		line <- helper_text_graphemes_split(stringr::str_trim(cache$lines[at], side = "right"))
-		# the fold across the break was unfolded: the mark that was asked ends the line above, its other half begins this one
-		if (hit$col[1] == length(line) && at < length(cache$lines)) {
-			below <- helper_text_graphemes_split(cache$lines[at + 1L])
-			if (length(below) > pad && identical(.mark_kind(below[pad + 1L]), .mark_kind(log$char[k]))) {
-				at <- at + 1L
-				line <- below
-				hit$col[1] <- pad + 1L
-			}
-		}
-		if (at < 2L) next
-		ahead <- if (hit$col[1] - 1L > pad) line[(pad + 1L):(hit$col[1] - 1L)] else character(0)
-		if (any(stringr::str_detect(ahead, "^\\s$"))) next
-		above <- stringr::str_trim(cache$lines[at - 1L], side = "right")
-		keep[k] <- nchar(above) + 1L + length(line) - pad <= width
-	}
-	if (!any(keep)) return(NULL)
-	log[keep, , drop = FALSE]
-}
-# TRUE when the print `again` is not better than `res`: not shorter, or a rule is broken more often (a rest of
-# a description on a second line, a mark without its partner, a line beyond the width, a description that
-# runs on into another line, words of a description under two lines of the talk as in 307_007 '*steps->' /
-# 'backward with RL*', more blanks set into the talk as in 208_032 '<<f>      TAC?>').
-.early_print_worse <- function(again, res, width) {
-	n_lines <- function(a) sum(lengths(a$rendered_lines))
-	hung <- function(a) sum(lengths(a$hang_lines))
-	unpaired <- function(a) sum(vapply(a$anchor_specs, function(spec) {
-		if (is.data.frame(spec) && nrow(spec) > 0L) sum(!spec$status %in% "placed") else 0L
-	}, integer(1)))
-	wide <- function(a) sum(vapply(a$rendered_lines, function(l) sum(nchar(l) > width), integer(1)))
-	open <- function(a) sum(vapply(a$rendered_lines[!(a$is_main %in% TRUE)], function(l) {
-		sum(stringr::str_detect(l, "->(l\\.[0-9]+)?$"))
-	}, integer(1)))
-	body <- function(a, rows) unlist(lapply(rows, function(i) substring(a$rendered_lines[[i]], nchar(a$prefix_cont[i]) + 1L)))
-	rest <- function(a) sum(stringr::str_detect(body(a, which(!(a$is_main %in% TRUE))), "^[\\p{L}\\p{N}]"))
-	blanks <- function(a) sum(nchar(unlist(stringr::str_extract_all(stringr::str_trim(body(a, which(a$is_main %in% TRUE))), " {2,}"))))
-	n_lines(again) >= n_lines(res) || hung(again) > hung(res) || unpaired(again) > unpaired(res) ||
-		wide(again) > wide(res) || open(again) > open(res) || rest(again) > rest(res) || blanks(again) > blanks(res)
-}
-
-# ===== RULE I: A DESCRIPTION STAYS ON ONE LINE =====
-# Without a rectangle a description is not set on two lines: where a pass printed one so, the verbal line
-# breaks in front of the mark that opens it and the pass runs again (user 26.12.2026, 208_034 line 67).
-# Asked only where the print shows it, so every description that fits today stays as it is.
-.align_and_render_once_2 <- function(...) {
-	.PROBE$wrapped <- NULL
-	on.exit(.PROBE$wrapped <- NULL, add = TRUE)
-	# Mondada only: in gat the annotation is the line, a break asked there tears it into rows without a number
-	.PROBE$wrapped_rows <- identical(list(...)$layout_mode, "mondada")
-	on.exit(.PROBE$wrapped_rows <- NULL, add = TRUE)
-	res <- .align_and_render_once_1(...)
-	hung <- function(a) sum(lengths(a$hang_lines)) + if (isTRUE(.PROBE$wrapped_rows)) sum(lengths(a$wrap_lines)) else 0L
-	wrapped <- function(a) sum(lengths(a$wrap_lines))
-	wide <- function(a) sum(vapply(a$rendered_lines, function(l) sum(nchar(l) > text_width), integer(1)))
-	text_width <- list(...)[[2L]]
-	for (round in seq_len(if (isTRUE(.PROBE$wrapped_rows)) 8L else 6L)) {
-		found <- .wrapped_find(res)
-		if (is.null(found)) break
-		known <- .PROBE$wrapped
-		found <- found[!paste(found$row, found$char, found$n) %in% paste(known$row, known$char, known$n), , drop = FALSE]
-		if (nrow(found) == 0L) break
-		asked <- found[1, , drop = FALSE]
-		.PROBE$wrapped <- rbind(known, asked)
-		again <- tryCatch(.align_and_render_once_1(...), error = function(e) NULL)
-		if (!is.null(again) && hung(again) < hung(res)) { res <- again; next }
-		# The break in front of the opening mark gains nothing where the description is longer than any line. It then
-		# goes on under the next verbal line and ends there at its mark (the known form, 206_010): the verbal line
-		# breaks in front of the word with the CLOSING mark instead.
-		if (isTRUE(.PROBE$wrapped_rows) && !is.na(asked$close_n)) {
-			asked$kind <- "close"
-			.PROBE$wrapped <- rbind(known, asked)
-			again <- tryCatch(.align_and_render_once_1(...), error = function(e) NULL)
-			# (a rest that then hangs under its start is no gain: 702_001 "upright position->" under "|moves torso to")
-			if (!is.null(again) && wrapped(again) < wrapped(res) && hung(again) < hung(res) && wide(again) <= wide(res)) { res <- again; next }
-		}
-		.PROBE$wrapped <- known
-		.PROBE$wrapped_skip <- rbind(.PROBE$wrapped_skip, found[1, , drop = FALSE])
-	}
-	.PROBE$wrapped_skip <- NULL
-	# A line under an overlap bracket near the right edge that runs beyond the width: the turn above breaks in front of
-	# the word that carries the opening bracket, so the overlap begins a new line (user 27.12.2026, 208_001 line 07:
-	# "%lowers" 66 wide and without its end under "[S%\u00cd.  ]"). Kept only when fewer lines run beyond the width.
-	if (isTRUE(.PROBE$wrapped_rows)) {
-		.PROBE$overlap_edge <- NULL
-		on.exit(.PROBE$overlap_edge <- NULL, add = TRUE)
-		edge_skip <- character(0)
-		for (round in seq_len(4L)) {
-			found <- .overlap_edge_find(res, text_width)
-			if (is.null(found)) break
-			known <- .PROBE$overlap_edge
-			found <- found[!paste(found$row, found$n) %in% c(paste(known$row, known$n), edge_skip), , drop = FALSE]
-			if (nrow(found) == 0L) break
-			.PROBE$overlap_edge <- rbind(known, found[1, , drop = FALSE])
-			again <- tryCatch(.align_and_render_once_1(...), error = function(e) NULL)
-			if (!is.null(again) && wide(again) <= wide(res)) {
-				left <- .overlap_edge_find(again, text_width)
-				# (the turn must not cost a line for it: 211_002 came out in three pieces instead of two)
-				if (wide(again) < wide(res) || ((is.null(left) || !any(left$row == found$row[1] & left$n == found$n[1])) &&
-				    sum(lengths(again$rendered_lines)) <= sum(lengths(res$rendered_lines)) && hung(again) <= hung(res))) { res <- again; next }
-			}
-			.PROBE$overlap_edge <- known
-			edge_skip <- c(edge_skip, paste(found$row[1], found$n[1]))
-		}
-	}
-	# The same for a description whose words stand under two lines of its verbal row, the opening mark at the end
-	# of the upper line and the closing mark in the lower one ('+zoomt->' / 'ran+', 1803_001): rule 2.3 does not ask
-	# for it (the first word fits, the description is shorter than ten characters), and its rest is no hanging line.
-	width <- list(...)[[2L]]
-	split <- function(a) { found <- .split_find(a, width); if (is.null(found)) character(0) else paste(found$row, found$char, found$n) }
-	# a mark of a layer line that its verbal row holds in no line at that column (211_008: the '|' that closes 'moves LF inwards
-	# twd RF of teal' stood behind the end of its verbal line, whose mark had gone down to the next line)
-	lone <- function(a) {
-		count <- 0L
-		for (i in which(!(a$is_main %in% TRUE) & !(a$align_mode %in% "point") & !is.na(a$align_chars))) {
-			spec <- a$anchor_specs[[i]]
-			if (!is.data.frame(spec) || nrow(spec) == 0L) next
-			marks <- helper_text_graphemes_split(a$align_chars[i])
-			above <- unlist(a$rendered_lines[unique(spec$source_row[!is.na(spec$source_row)])])
-			for (line in a$rendered_lines[[i]]) {
-				g <- helper_text_graphemes_split(line)
-				for (column in which(g %in% marks)) if (!any(stringr::str_sub(above, column, column) == g[column])) count <- count + 1L
-			}
-		}
-		count
-	}
-	# what the break must not cost: a rest of a description, a mark without its partner, a line beyond the width
-	cost <- function(a) c(hung(a), sum(vapply(a$anchor_specs, function(spec) {
-		if (is.data.frame(spec) && nrow(spec) > 0L) sum(!spec$status %in% "placed") else 0L
-	}, integer(1))), sum(vapply(a$rendered_lines, function(l) sum(nchar(l) > width), integer(1))), lone(a))
-	# the rests of descriptions in the print: layer row and beginning of the rest
-	rests <- function(a) unlist(lapply(which(!(a$is_main %in% TRUE)), function(i) {
-		body <- substring(a$rendered_lines[[i]], nchar(a$prefix_cont[i]) + 1L)
-		body <- body[stringr::str_detect(body, "^[\\p{L}\\p{N}]")]
-		if (length(body) == 0L) NULL else paste(i, stringr::str_sub(body, 1L, 12L))
-	}))
-	split_skip <- character(0)
-	for (round in seq_len(6L)) {
-		found <- .split_find(res, width)
-		if (is.null(found)) break
-		known <- .PROBE$wrapped
-		found <- found[!paste(found$row, found$char, found$n) %in% c(paste(known$row, known$char, known$n), split_skip), , drop = FALSE]
-		if (nrow(found) == 0L) break
-		.PROBE$wrapped <- rbind(known, data.frame(found[1, c("row", "char", "n"), drop = FALSE], kind = "open",
-			close_char = NA_character_, close_n = NA_integer_, wrap = FALSE, stringsAsFactors = FALSE))
-		again <- tryCatch(.align_and_render_once_1(...), error = function(e) NULL)
-		# kept only when the description is whole now and no other one came apart for it
-		if (is.null(again) || length(setdiff(split(again), split(res))) > 0L || length(split(again)) >= length(split(res)) ||
-		    any(cost(again) > cost(res)) || length(setdiff(rests(again), rests(res))) > 0L) {
-			.PROBE$wrapped <- known
-			split_skip <- c(split_skip, paste(found$row[1], found$char[1], found$n[1]))
-			next
-		}
-		res <- again
-	}
-	res
-}
-# The marks that open a description whose words are printed under two lines of the verbal row although they
-# fit on one line: verbal row, character, place in the printed row (as `.wrapped_find()`).
-.split_find <- function(res, width) {
-	marks <- setdiff(unique(unlist(strsplit(res$align_chars[!is.na(res$align_chars)], ""))), "[")
-	ref_main <- attr(res, "ref_main")
-	if (length(marks) == 0L || is.null(ref_main) || !is.finite(width)) return(NULL)
-	out <- list()
-	for (i in which(!(res$is_main %in% TRUE) & res$align_mode %in% "bracket")) {
-		lines <- res$rendered_lines[[i]]
-		specs <- res$anchor_specs[[i]]
-		if (length(lines) < 2L || isTRUE(res$plain_rectangle[i]) || !is.data.frame(specs)) next
-		pad <- nchar(res$prefix_cont[i])
-		# the verbal rows that hold the marks of this row (a layer of one person under the talk of another)
-		sources <- unique(specs$source_row[!is.na(specs$target_col)])
-		for (line in seq_len(length(lines) - 1L)) {
-			if ((line + 1L) %in% res$hang_lines[[i]]) next
-			g <- helper_text_graphemes_split(stringr::str_trim(lines[line], side = "right"))
-			low <- helper_text_graphemes_split(lines[line + 1L])
-			count <- length(g)
-			if (count < pad + 4L || length(low) <= pad || !identical(g[(count - 1L):count], c("-", ">"))) next
-			if (!stringr::str_detect(g[count - 2L], "^[\\p{L}\\p{N}]$") || !stringr::str_detect(low[pad + 1L], "^[\\p{L}\\p{N}]$")) next
-			at <- max(c(0L, which(g %in% marks)))
-			close <- which(low %in% marks)[1]
-			if (at <= pad || is.na(close) || at == count - 2L) next
-			words <- paste(c(g[(at + 1L):(count - 2L)], " ", low[(pad + 1L):(close - 1L)]), collapse = "")
-			if (stringr::str_detect(words, "[-.,]{2}") || pad + nchar(stringr::str_trim(words)) + 2L > width) next
-			cols <- which(g %in% marks)
-			hit <- NULL
-			for (r in sources) {
-				main <- lapply(res$rendered_lines[[r]], helper_text_graphemes_split)
-				where <- which(vapply(main, function(m) length(m) >= at && all(m[cols] == g[cols]), logical(1)))
-				if (length(where) != 1L || where == length(main)) next
-				below <- main[[where + 1L]]
-				if (length(below) < close || below[close] != low[close]) next
-				n <- sum(unlist(main[seq_len(where - 1L)]) == g[at]) + sum(main[[where]][seq_len(at)] == g[at])
-				hit <- rbind(hit, data.frame(row = r, char = g[at], n = n, stringsAsFactors = FALSE))
-			}
-			if (!is.null(hit) && nrow(hit) == 1L) out[[length(out) + 1L]] <- hit
-		}
-	}
-	if (length(out) == 0L) return(NULL)
-	unique(do.call(rbind, out))
-}
-.wrapped_asked <- function(main_row) {
-	asked <- .PROBE$wrapped
-	if (is.null(asked)) return(data.frame(row = integer(0), char = character(0), n = integer(0), kind = character(0),
-	                                      close_char = character(0), close_n = integer(0), stringsAsFactors = FALSE))
-	asked[asked$row == main_row, , drop = FALSE]
-}
-# A description that opens at a mark in the overlapped talk of one speaker ("[S%\u00cd.]") and closes at a mark in the turn
-# of the other, which is printed above: its end stood above its start. The same moment is typed in the overlap bracket
-# of that turn too ("baj[o% los] HOM%bros,"): the opening is bound there, and the description stands whole under one
-# line (user 27.12.2026, 208_001). The mark in the overlapped talk stays as typed.
-.overlap_open_to_turn <- function(ann, mm_matches) {
-	if (is.null(mm_matches) || nrow(mm_matches) == 0L) return(mm_matches)
-	extra <- attributes(mm_matches)[setdiff(names(attributes(mm_matches)), c("names", "row.names", "class"))]
-	for (layer_row in unique(mm_matches$layer_row)) {
-		if (isTRUE(ann$is_main[layer_row]) || identical(ann$align_mode[layer_row], "point")) next
-		mine <- which(mm_matches$layer_row == layer_row)
-		if (length(mine) != 2L || mm_matches$char[mine[1]] != mm_matches$char[mine[2]]) next
-		open <- mine[which.min(mm_matches$layer_occurrence[mine])]
-		close <- setdiff(mine, open)
-		partner <- mm_matches$main_row[open]
-		turn <- mm_matches$main_row[close]
-		if (partner == turn || !isTRUE(ann$is_main[partner]) || !isTRUE(ann$is_main[turn])) next
-		if (!startsWith(stringr::str_trim(ann$content[partner]), "[")) next
-		if (!isTRUE(ann$startsec[turn] <= ann$startsec[partner] && ann$endsec[turn] >= ann$startsec[partner])) next
-		char <- mm_matches$char[open]
-		graphemes <- helper_text_graphemes_split(ann$content[turn])
-		at <- which(graphemes == char)
-		inside <- cumsum(graphemes == "[") > cumsum(graphemes == "]")
-		taken <- mm_matches$main_occurrence[mm_matches$main_row == turn & mm_matches$char == char]
-		free <- which(inside[at] & !(seq_along(at) %in% taken) & seq_along(at) < mm_matches$main_occurrence[close])
-		if (length(free) == 0L) next
-		mm_matches$main_row[open] <- turn
-		mm_matches$main_occurrence[open] <- max(free)
-	}
-	for (name in names(extra)) attr(mm_matches, name) <- extra[[name]]
-	mm_matches
-}
-# The overlap brackets whose partner row carries a layer line beyond the width: row of the turn above and number of
-# the opening bracket in it.
-.overlap_edge_find <- function(res, width) {
-	if (!is.finite(width) || is.null(res$anchor_specs)) return(NULL)
-	out <- list()
-	for (i in which(!(res$is_main %in% TRUE))) {
-		if (!any(nchar(res$rendered_lines[[i]]) > width)) next
-		specs <- res$anchor_specs[[i]]
-		if (!is.data.frame(specs) || nrow(specs) == 0L) next
-		for (r in unique(specs$source_row[!is.na(specs$source_row)])) {
-			if (!isTRUE(res$is_main[r]) || !startsWith(stringr::str_trim(res$text[r]), "[")) next
-			own <- res$anchor_specs[[r]]
-			if (!is.data.frame(own) || nrow(own) == 0L) next
-			hit <- which(own$char == "[" & own$occurrence == 1L & !is.na(own$target_col) & !is.na(own$source_row) & !is.na(own$source_occurrence))
-			if (length(hit) != 1L || !isTRUE(res$is_main[own$source_row[hit]])) next
-			out[[length(out) + 1L]] <- data.frame(row = own$source_row[hit], n = own$source_occurrence[hit])
-		}
-	}
-	# ... and the overlap brackets behind which the turn breaks while a description that opens in the bracket goes on
-	# under the next line of the turn: the partner row stands between the two halves of the description and of the
-	# annotation ("baj[o% los]" / "[S%\u00cd.  ]" / "HOM%bros,", 208_001)
-	for (r in which(res$is_main %in% TRUE)) {
-		own <- res$anchor_specs[[r]]
-		if (!is.data.frame(own) || nrow(own) == 0L || !startsWith(stringr::str_trim(res$text[r]), "[")) next
-		hit <- which(own$char == "[" & own$occurrence == 1L & !is.na(own$target_col) & !is.na(own$target_line) &
-		             !is.na(own$source_row) & !is.na(own$source_occurrence))
-		if (length(hit) != 1L || !isTRUE(res$is_main[own$source_row[hit]])) next
-		turn <- own$source_row[hit]
-		for (i in which(!(res$is_main %in% TRUE) & !(res$align_mode %in% "point"))) {
-			specs <- res$anchor_specs[[i]]
-			if (!is.data.frame(specs) || nrow(specs) < 2L) next
-			specs <- specs[!is.na(specs$source_row) & specs$source_row == turn & !is.na(specs$target_line) & !is.na(specs$target_col), , drop = FALSE]
-			opens <- specs$target_line == own$target_line[hit] & specs$target_col > own$target_col[hit] & specs$type %in% c("open", "both")
-			if (any(opens) && any(specs$target_line == own$target_line[hit] + 1L & specs$type %in% c("close", "both"))) {
-				out[[length(out) + 1L]] <- data.frame(row = turn, n = own$source_occurrence[hit])
-			}
-		}
-	}
-	if (length(out) == 0L) NULL else unique(do.call(rbind, out))
-}
-# The breaks asked by `.overlap_edge_find()`, set like a typed break in front of the word with the bracket (a latch
-# sign in front of the word stays on the upper line). Never inside an overlap bracket or a parenthesis.
-.overlap_edge_breaks_set <- function(ann) {
-	asked <- .PROBE$overlap_edge
-	if (is.null(asked) || nrow(asked) == 0L) return(ann)
-	for (k in seq_len(nrow(asked))) {
-		row <- asked$row[k]
-		if (row > nrow(ann) || !isTRUE(ann$is_main[row])) next
-		for (column in intersect(c("content", "text"), names(ann))) {
-			if (is.na(ann[[column]][row])) next
-			graphemes <- helper_text_graphemes_split(ann[[column]][row])
-			position <- which(graphemes == "[")[asked$n[k]]
-			if (is.na(position)) next
-			start <- position
-			while (start > 1L && !graphemes[start - 1L] %in% c(" ", HARD_BREAK_CHAR, "=")) start <- start - 1L
-			if (start <= 1L || graphemes[start - 1L] == HARD_BREAK_CHAR) next
-			before <- graphemes[seq_len(start - 1L)]
-			if (!any(stringr::str_detect(before, "[\\p{L}\\p{N}]")) || sum(before == "[") > sum(before == "]") ||
-			    sum(before == "(") > sum(before == ")")) next
-			ann[[column]][row] <- paste(append(graphemes, HARD_BREAK_CHAR, after = start - 1L), collapse = "")
+# The blank was typed: when a later step takes the break away, the marks stand behind their word again and the next
+# word must not stick to them (208_032 'pIErna+*sin PEso', 1706_001 'ese$+reborde': typed 'pIErna+* sin', 'ese$+
+# reborde'). Every blank taken out is noted for the pass (row, marks, beginning of the next word) and set again
+# where its marks no longer begin a line.
+.edge_blanks_back <- function(ann) {
+	for (key in .MARK$edge_blanks) {
+		part <- stringr::str_split_fixed(key, "\u0001", 3L)
+		r <- as.integer(part[1])
+		if (r > nrow(ann) || is.na(ann$text[r])) next
+		found <- stringr::str_locate_all(ann$text[r], stringr::fixed(paste0(part[2], part[3])))[[1]]
+		for (k in rev(seq_len(nrow(found)))) {
+			if (stringr::str_detect(stringr::str_sub(ann$text[r], 1L, found[k, 1] - 1L), paste0("(^|", HARD_BREAK_CHAR, ")[^\\s\\p{L}\\p{N}]*$"))) next
+			end <- found[k, 1] + nchar(part[2]) - 1L
+			stringr::str_sub(ann$text[r], end + 1L, end) <- " "
 		}
 	}
 	ann
-}
-# The marks that open a description printed on two lines: verbal row, character, place in the printed row.
-.wrapped_find <- function(res) {
-	marks <- setdiff(unique(unlist(strsplit(res$align_chars[!is.na(res$align_chars)], ""))), "[")
-	ref_main <- attr(res, "ref_main")
-	if (length(marks) == 0L || is.null(ref_main) || is.null(res$hang_lines)) return(NULL)
-	out <- list()
-	# a second row made for a closing mark (the description is longer than the room between its marks) counts like
-	# a rest hung under its start: both are a description on two rows
-	two_rows <- lapply(seq_len(nrow(res)), function(i) sort(unique(c(res$hang_lines[[i]], if (is.null(res$wrap_lines) || !isTRUE(.PROBE$wrapped_rows)) NULL else res$wrap_lines[[i]]))))
-	for (i in which(lengths(two_rows) > 0L)) {
-		r <- ref_main[i]
-		if (is.na(r) || isTRUE(res$plain_rectangle[i])) next
-		for (line in two_rows[[i]]) {
-			if (line < 2L || line > length(res$rendered_lines[[i]])) next
-			g <- helper_text_graphemes_split(res$rendered_lines[[i]][line - 1L])
-			opens <- which(g %in% marks & c(g[-1], " ") != " " & !(c(g[-1], " ") %in% marks))
-			if (length(opens) == 0L) next
-			at <- opens[length(opens)]
-			main <- lapply(res$rendered_lines[[r]], helper_text_graphemes_split)
-			cols <- which(g %in% marks); where <- which(vapply(main, function(m) length(m) >= at && all(m[cols] == g[cols]), logical(1)))
-			if (length(where) != 1L) next
-			n <- sum(unlist(main[seq_len(where - 1L)]) == g[at]) + sum(main[[where]][seq_len(at)] == g[at])
-			# the mark that closes it, on the second row, and its place in the same verbal line
-			below <- helper_text_graphemes_split(res$rendered_lines[[i]][line])
-			shut <- which(below %in% marks)[1]
-			close_n <- if (!is.na(shut) && shut <= length(main[[where]]) && identical(main[[where]][shut], below[shut])) {
-				sum(unlist(main[seq_len(where - 1L)]) == below[shut]) + sum(main[[where]][seq_len(shut)] == below[shut])
-			} else {
-				NA_integer_
-			}
-			out[[length(out) + 1L]] <- data.frame(row = r, char = g[at], n = n, kind = "open",
-				close_char = if (is.na(shut)) NA_character_ else below[shut], close_n = close_n,
-				wrap = !(line %in% res$hang_lines[[i]]), stringsAsFactors = FALSE)
-		}
-	}
-	if (length(out) == 0L) return(NULL)
-	found <- unique(do.call(rbind, out))
-	skip <- .PROBE$wrapped_skip
-	found <- found[!paste(found$row, found$char, found$n) %in% paste(skip$row, skip$char, skip$n), , drop = FALSE]
-	if (nrow(found) == 0L) NULL else found
 }
 
 # ===== BLANKS AFTER AN INTONATION SIGN =====
@@ -14635,7 +16127,49 @@ report_render_warnings <- function(result, transcript_name = "") {
 	# ... and in front of the pause that ends an annotation, behind the talk and what hangs on it: 'su POST;+(.)' prints
 	# 'su POST;+ (.)', '[en historias;](.)' prints '[en historias;] (.)' (user 26.12.2026)
 	tail <- if (length(marks) > 0L) paste0("(?:", pause, "|[", paste(stringr::str_escape(marks), collapse = ""), "]|\\s)*$") else paste0("(?:", pause, "|\\s)*$")
-	ann$content[main] <- stringr::str_replace(ann$content[main], paste0("(?<=[\\p{L}\\p{N}][^\\s\\x01\\p{L}\\p{N}()]{0,6})(?=", pause, tail, ")"), placeholder)
+	tail_holder <- "\u0002"
+	ann$content[main] <- stringr::str_replace(ann$content[main], paste0("(?<=[\\p{L}\\p{N}][^\\s\\x01\\p{L}\\p{N}()]{0,6})(?=", pause, tail, ")"), tail_holder)
+	# a mark between the talk and that pause which OPENS a description stands with the pause, the blank in front of it
+	# ('su POST; +(.)'); a mark that closes one hangs on its word ('su POST;+ (.)'; user 27.12.2026). Read from the layer:
+	# an action with this mark begins at its border, and none ends there.
+	for (row in main[stringr::str_detect(ann$content[main], stringr::fixed(tail_holder))]) {
+		g <- helper_text_graphemes_split(ann$content[row])
+		at <- which(g == tail_holder)[1]
+		first <- at
+		while (first > 1L && g[first - 1L] %in% marks) first <- first - 1L
+		if (first < at) {
+			tail_text <- paste(g[seq_along(g) > at], collapse = "")
+			seconds <- sum(vapply(stringr::str_extract_all(tail_text, pause)[[1]], function(p) {
+				value <- suppressWarnings(as.numeric(stringr::str_replace(stringr::str_sub(p, 2L, -2L), ",", ".")))
+				if (!is.na(value)) value else if (p == "(.)") 0.15 else 0.25 * (nchar(p) - 2L)
+			}, numeric(1)))
+			layer <- which(!(ann$is_main %in% TRUE) & !is.na(ann$content) & !is.na(ann$align_chars))
+			# which border of the layer a typed mark is, is counted: the n-th mark of the annotation is the n-th border of
+			# the actions with this mark that falls into the annotation (its typed pauses may run beyond its end)
+			opening <- vapply(first:(at - 1L), function(p) {
+				with <- layer[stringr::str_detect(ann$content[layer], stringr::fixed(g[p]))]
+				inside <- function(t) t >= ann$startsec[row] - 0.05 & t <= ann$endsec[row] + seconds + 0.1
+				borders <- sort(c(ann$startsec[with][inside(ann$startsec[with])], ann$endsec[with][inside(ann$endsec[with])]))
+				if (length(borders) == 0L) return(FALSE)
+				borders <- borders[c(TRUE, diff(borders) > 0.08)]
+				# a border at the very start of an annotation that does not begin with this mark is the mark that ends the
+				# annotation before, when that one ends with it (203_023 '(.)*' then 'piVOT,\u00b0*(0.2)'). Else it is the first
+				# mark here, typed late (208_034 'piVOT,\u25a1(0.8)\u25a1': the action closes 0.01 s after the start)
+				head <- g[seq_len(which(!(g %in% c(marks, " ", "[", "=")))[1] - 1L)]
+				before <- main[ann$tierName[main] == ann$tierName[row] & ann$startsec[main] < ann$startsec[row]]
+				before <- before[which.max(ann$startsec[before])]
+				ends_before <- length(before) == 1L && stringr::str_ends(stringr::str_trim(ann$content[before]), stringr::fixed(g[p]))
+				if (ends_before && length(borders) > 1L && borders[1] <= ann$startsec[row] + 0.05 && !(g[p] %in% head)) borders <- borders[-1L]
+				nth <- sum(g[seq_len(p)] == g[p])
+				if (nth > length(borders)) return(FALSE)
+				any(abs(ann$startsec[with] - borders[nth]) <= 0.08) && !any(abs(ann$endsec[with] - borders[nth]) <= 0.08)
+			}, logical(1))
+			# closing marks of the group stay at the word, the opening ones behind them go with the pause ('piVOT,\u00b0 *(0.2)')
+			keep <- if (all(opening)) 0L else max(which(!opening))
+			if (keep < length(opening)) g <- c(g[seq_len(first - 1L + keep)], tail_holder, g[(first + keep):(at - 1L)], g[seq_along(g) > at])
+		}
+		ann$content[row] <- stringr::str_replace(paste(g, collapse = ""), stringr::fixed(tail_holder), placeholder)
+	}
 	ann$time_blanks <- ""
 	for (row in main[stringr::str_detect(ann$content[main], stringr::fixed(placeholder))]) {
 		ann$time_blanks[row] <- paste(which(helper_text_graphemes_split(ann$content[row]) == placeholder), collapse = ",")
@@ -14644,27 +16178,87 @@ report_render_warnings <- function(result, transcript_name = "") {
 	ann
 }
 
-# ===== MONDADA: THE PAUSE BETWEEN TWO SPEAKERS =====
-# A pause after which ANOTHER speaker talks belongs to neither turn: it stands on a numbered row of its own, without
-# a speaker ('2 (0.8)' in Mondada 2021, '3 (0.3)+' in Mondada 2018; user 26.12.2026, mockup
-# mondada_pause_between_speakers_v1 B). A pause inside a turn stays in its line.
-.mondada_turn_pause_rows <- function(ann, marks) {
-	pause <- ann$is_main %in% TRUE & !is.na(ann$content) & vapply(ann$content, .is_pause_only_content, logical(1), marks)
+# ===== MONDADA: THE ROW OF A PAUSE =====
+# A pause annotated on its own (pauses and marks only, on the tier of a speaker) always stands on a numbered row of
+# its own, without a speaker, and the turn before ends there - whoever talks next, whatever sign stands before it
+# ('1 CUS +\u00b0eh oui\u00b0' / '2 (0.5)' / '3 CUS j'aimerais+'; Mondada conventions 6.0.1, examples 9 and 10; user
+# 28.12.2026). A pause typed inside an annotation stays in its line: who transcribes decides whose pause it is.
+.mondada_turn_pause_rows <- function(ann, marks, tolerance = 0.02) {
+	# a pause with a symbol that no layer of this print uses as a mark is a pause all the same ('(0.9)\u2022' in 308_001,
+	# where the gaze tier is typed with its arrows and is not aligned)
+	pause <- ann$is_main %in% TRUE & !is.na(ann$content) & (vapply(ann$content, .is_pause_only_content, logical(1), marks) |
+		stringr::str_detect(ann$content, "^(\\s*\\((?:[0-9.]+|[.\\-]{1,3})\\)\\s*|[^\\p{L}\\p{N}\\[\\]()<>=\\s])+$") %in% TRUE)
+	# a pause is a pause only while nobody talks: one into which talk of another speaker falls (beyond the seam
+	# tolerance) is set like talk, in the turn of its speaker, and ends no turn (206_003 'movE[s. ] (0.5) [ s:Al]e';
+	# user 28.12.2026). Pause annotations of the other speaker are no talk.
 	talk <- which(ann$is_main %in% TRUE & !is.na(ann$content) & !pause)
-	out <- rep(FALSE, nrow(ann))
 	for (i in which(pause)) {
-		nxt <- talk[ann$startsec[talk] >= ann$startsec[i] - 0.02]
-		prv <- talk[ann$startsec[talk] < ann$startsec[i] - 0.02]
-		if (length(prv) == 0L) next
-		nxt <- if (length(nxt) == 0L) NA_integer_ else nxt[which.min(ann$startsec[nxt])]
-		prv <- prv[which.max(ann$endsec[prv])]
-		# the same speaker goes on: the pause is a row of its own only after a finished unit ('.', ';', '?' before it,
-		# marks and brackets aside); a pause in the middle of an utterance stays in its line (user 26.12.2026)
-		closed <- stringr::str_detect(ann$content[prv], "[.;?][^\\p{L}\\p{N}]*$") && !stringr::str_detect(ann$content[prv], "\\)[^\\p{L}\\p{N}]*$")
-		# after the last talk nobody goes on: the pause behind a finished unit is a row of its own there too
-		out[i] <- closed || (!is.na(nxt) && ann$tierName[nxt] != ann$tierName[prv])
+		other <- talk[ann$tierName[talk] != ann$tierName[i]]
+		covered <- pmin(ann$endsec[other], ann$endsec[i]) - pmax(ann$startsec[other], ann$startsec[i])
+		if (any(covered > tolerance)) pause[i] <- FALSE
 	}
-	out
+	pause
+}
+
+# The row of a pause and the row of talk beside it are two lines. An action that ends at their border, its closing
+# mark typed only at the start of the second row (where it also opens the next action), had no end on its line:
+# the description ran on with '->' and stood as '-%' under the next row (706_002 '+(0.4)' / '+%jUntos', 402_009
+# '(0.6)' / '|y exhAlo'; user: the mark ends the line of the pause). The mark is set at the end of the first row too.
+.close_marks_at_row_end <- function(ann, anchor_char_set, pause_row, tolerance = 0.08) {
+	main_rows <- which(ann$is_main %in% TRUE & !is.na(ann$content))
+	layer_rows <- which(!(ann$is_main %in% TRUE) & !is.na(ann$content) & !is.na(ann$align_chars) & !(ann$align_mode %in% "point"))
+	for (r in layer_rows) {
+		g <- helper_text_graphemes_split(stringr::str_trim(ann$content[r]))
+		if (length(g) < 2L) next
+		mark <- g[length(g)]
+		if (!(mark %in% strsplit(ann$align_chars[r], "")[[1]])) next
+		for (second in main_rows[abs(ann$startsec[main_rows] - ann$endsec[r]) <= tolerance]) {
+			first <- main_rows[main_rows != second & ann$tierName[main_rows] == ann$tierName[second] &
+			                   abs(ann$endsec[main_rows] - ann$startsec[second]) <= 0.02]
+			if (length(first) != 1L || pause_row[first] == pause_row[second]) next
+			# the action runs through the first row or begins in it
+			if (ann$startsec[r] > ann$endsec[first] - 0.02) next
+			text_b <- helper_text_graphemes_split(ann$content[second])
+			if (!(mark %in% text_b[seq_len(.verbal_head_end(text_b, anchor_char_set))])) next
+			text_a <- helper_text_graphemes_split(stringr::str_trim(ann$content[first], side = "right"))
+			trail <- seq_along(text_a) > max(c(0L, which(!(text_a %in% c(anchor_char_set, "=", " ")))))
+			if (mark %in% text_a[trail]) next
+			ann$content[first] <- paste(c(text_a, mark), collapse = "")
+		}
+	}
+	ann
+}
+
+# The runs of pause rows: a pause row follows the pause row before it (in time) when no talk begins or runs between
+# the two. It then takes the tier of that row, so that the two are joined like touching pauses of one tier.
+.mondada_pause_runs <- function(ann, pause_row) {
+	tier <- ann$tierName
+	follows <- rep(FALSE, nrow(ann))
+	rows <- which(pause_row)
+	rows <- rows[order(ann$startsec[rows], rows)]
+	talk <- which(ann$is_main %in% TRUE & !is.na(ann$content) & !pause_row)
+	for (k in seq_along(rows)[-1L]) {
+		before <- rows[k - 1L]
+		i <- rows[k]
+		if (before > i) next
+		between <- ann$startsec[talk] < ann$startsec[i] - 0.02 & ann$endsec[talk] > ann$startsec[before] + 0.02 &
+			(ann$startsec[talk] >= ann$startsec[before] - 0.02 | ann$endsec[talk] > ann$endsec[before] + 0.02)
+		if (any(between)) next
+		tier[i] <- tier[before]
+		follows[i] <- TRUE
+	}
+	list(tier = tier, follows = follows)
+}
+
+# Talk of another speaker that began while the row 'previous' ran and was over before annotation i begins: the turn
+# was taken and given back, so it ends there. Talk that still runs is simultaneous and breaks nothing (204_004: two
+# teachers at once, each turn stays whole). A row that opens with an overlap bracket is a follower; a pause is no talk.
+.other_row_began <- function(ann, keep, pause_row, previous, i, marks, tolerance = 0.1) {
+	earlier <- seq_len(nrow(ann)) < i
+	inside <- which(earlier & keep & ann$is_main %in% TRUE & ann$tierName != ann$tierName[i] & !pause_row & !is.na(ann$content) &
+		ann$startsec > ann$startsec[previous] + tolerance & ann$endsec <= ann$startsec[i] + tolerance)
+	inside <- inside[!stringr::str_detect(ann$content[inside], "^\\s*\\[")]
+	any(!vapply(ann$content[inside], .is_pause_only_content, logical(1), marks))
 }
 
 # Two layer annotations stand on different sides of an edge of a pause row: the row begins or ends after the
@@ -14677,39 +16271,6 @@ report_render_warnings <- function(result, transcript_name = "") {
 	any(edges > ann$startsec[previous] + tolerance & edges <= ann$startsec[i] + tolerance)
 }
 
-# The same pause typed at the end of an annotation ('su POST;+(.)') leaves its annotation and becomes a row.
-.mondada_turn_pause_split <- function(ann, marks) {
-	if (is.null(ann$sigle) || is.null(ann$sigle_start) || is.null(ann$pause_only)) return(ann)
-	pause <- "\\((?:\\.|-{1,3}|[0-9]+(?:[.,][0-9]+)?)\\)"
-	mark <- setdiff(marks, c("[", "]", "=", " "))
-	tail_rx <- paste0("^(.*[^\\s(])\\s*(", pause, "(?:", if (length(mark) > 0L) paste0("[", paste(stringr::str_escape(mark), collapse = ""), "]|") else "", pause, ")*)\\s*$")
-	is_pause <- vapply(ann$content, function(z) !is.na(z) && .is_pause_only_content(z, marks), logical(1))
-	talk <- which(ann$is_main %in% TRUE & !is.na(ann$content) & !is_pause)
-	parts <- list()
-	for (i in seq_len(nrow(ann))) {
-		parts[[length(parts) + 1L]] <- ann[i, , drop = FALSE]
-		if (!(i %in% talk)) next
-		m <- stringr::str_match(ann$content[i], tail_rx)
-		if (is.na(m[1, 1])) next
-		nxt <- setdiff(talk[ann$startsec[talk] >= ann$endsec[i] - 0.02], i)
-		if (length(nxt) == 0L) next
-		nxt <- nxt[which.min(ann$startsec[nxt])]
-		if (ann$tierName[nxt] == ann$tierName[i]) next
-		seconds <- sum(suppressWarnings(as.numeric(stringr::str_replace(stringr::str_extract_all(m[1, 3], "[0-9]+(?:[.,][0-9]+)?")[[1]], ",", "."))), na.rm = TRUE)
-		length_i <- ann$endsec[i] - ann$startsec[i]
-		cut <- ann$endsec[i] - min(max(seconds, 0.1), length_i / 2)
-		head <- ann[i, , drop = FALSE]; tail <- head
-		head$content <- m[1, 2]; head$endsec <- cut
-		tail$content <- m[1, 3]; tail$startsec <- cut; tail$pause_only <- TRUE
-		tail$prefix_first <- stringr::str_pad(substr(tail$prefix_first, 1L, tail$sigle_start - 1L), nchar(tail$prefix_first), side = "right")
-		tail$sigle <- ""
-		parts[[length(parts)]] <- head
-		parts[[length(parts) + 1L]] <- tail
-	}
-	out <- do.call(rbind, parts)
-	rownames(out) <- NULL
-	out
-}
 
 # ===== MARK IDENTITY =====
 # Every typed mark of the verbal rows that the matching paired is ONE character of its own from the private use
@@ -14722,7 +16283,11 @@ report_render_warnings <- function(result, transcript_name = "") {
 # - a mark is looked up in a text by .mark_place().
 # The output puts the typed characters back, and the numbers count typed characters again (.mark_places_leave).
 
-# State of one run (cleared when it ends): `kind` = the typed character of each identity.
+# State of the running pass. .render_pass() sets it and clears it when the pass ends, however it ends:
+#   kind         the typed character of each identity
+#   folded       the marks that are folded in the running round (.marks_folded())
+#   edge_blanks  the typed blanks taken out behind marks at a line edge (.edge_blanks_take())
+#   early_log    the early breaks the pass has set (.search_early_break_note())
 .MARK <- new.env()
 
 # The kind of a mark: the typed character of an identity; a typed character is its own kind.

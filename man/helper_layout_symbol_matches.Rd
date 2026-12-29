@@ -24,13 +24,20 @@ helper_layout_symbol_matches(
 
 \item{filterSectionEndsec}{Numeric; end of a section in seconds.}
 
-\item{mainTierNames}{Vector of character strings; exact names of the tiers to treat as main tiers. \code{NULL} derives the main flag from the tier styles of the profile; without any tier style every tier counts as a main tier.}
+\item{mainTierNames}{Vector of character strings; exact names of the tiers to treat as main tiers.
+\code{NULL} derives the main flag from the tier styles of the profile; without any tier style every tier
+counts as a main tier.}
 
-\item{alignChars}{Named vector of character strings; anchor characters per layer tier (names = tier names, values = the characters). \code{NULL} derives them from the tier styles of the profile. Catch-all multimodal tiers without an entry anchor on the union of all given characters.}
+\item{alignChars}{Named vector of character strings; anchor characters per layer tier (names = tier names,
+values = the characters). \code{NULL} derives them from the tier styles of the profile. Catch-all
+multimodal tiers without an entry anchor on the union of all given characters.}
 
-\item{alignModes}{Named vector of character strings; alignment mode per layer tier (\code{"bracket"} for spans with open and close, \code{"point"} for single spots). \code{NULL} derives the mode from the tier styles of the profile; without any source the mode defaults to \code{"bracket"}.}
+\item{alignModes}{Named vector of character strings; alignment mode per layer tier (\code{"bracket"} for
+spans with open and close, \code{"point"} for single spots). \code{NULL} derives the mode from the tier
+styles of the profile; without any source the mode defaults to \code{"bracket"}.}
 
-\item{style}{Transcript profile: the name of a profile, the path of a profile file or a profile read with \code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.}
+\item{style}{Transcript profile: the name of a profile, the path of a profile file or a profile read with
+\code{helper_style_read}. \code{NULL} uses the profile \code{"act"}.}
 }
 \value{
 List with the engine frame \code{ann} and the data.frame
