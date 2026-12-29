@@ -34,7 +34,7 @@
 
 #' Helper: Read a style profile
 #'
-#' A style profile is a JSON file that holds the whole format of a print
+#' A style profile is a .json file that holds the whole format of a print
 #' transcript: line structure, acronyms, tier styles, character styles and
 #' the appearance in Word. A profile can build on another profile
 #' (\code{extends}) and then only states what differs.

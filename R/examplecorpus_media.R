@@ -1,7 +1,7 @@
 #' Example corpus with its media files
 #'
 #' Returns the example corpus (\link{examplecorpus}) with its media files
-#' linked. The media (about 64 MB of wav and mp4 files) are not part of the
+#' linked. The media (about 64 MB of .wav and .mp4 files) are not part of the
 #' package: at the first call they are downloaded from GitHub (option
 #' \code{act.examplecorpusURL}) into a folder of act on this computer
 #' (\code{tools::R_user_dir("act", "data")}); later calls use them from

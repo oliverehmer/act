@@ -36,7 +36,7 @@ helper_ffmpeg_args_clip(
 )
 }
 \arguments{
-\item{output}{Character; path of the clip (mp4, mov or m4v).}
+\item{output}{Character; path of the clip (.mp4, .mov or .m4v).}
 
 \item{input}{Character; path of the source video.}
 
@@ -115,7 +115,7 @@ shown once and libx264 is used. Windows cut lists always get libx264
 
 \item{videoCodecCopyFail}{Character; what happens when
 \code{videoCodecCopy} is \code{TRUE} and no keyframe could be found
-(ffprobe missing or failed, source not readable or not an MP4/MOV file):
+(ffprobe missing or failed, source not readable or not an .mp4/.mov file):
 \code{"abort"} stops with an error, \code{"encode"} encodes the clip as
 with \code{videoCodecCopy = FALSE} and shows a warning. Default is the
 option \code{act.ffmpeg.video.codec.copy.fail}.}
@@ -134,12 +134,12 @@ Character vector of FFmpeg arguments.
 }
 \description{
 Builds the argument vector (without the program name) for one FFmpeg call
-that writes a video clip (MP4). The rules of \link{helper_ffmpeg_args}
+that writes a video clip (.mp4). The rules of \link{helper_ffmpeg_args}
 apply to the picture: exact two-stage seek, edit list flags for video
 inputs, and the picture of a clip starts with the frame that players
-honouring the edit list (ELAN with AVFoundation) show at \code{startsec}.
+honoring the edit list (ELAN with AVFoundation) show at \code{startsec}.
 The sound is read from a second input of the same file (or
-\code{audioInput}) with its own seek: its edit list is honoured, so the
+\code{audioInput}) with its own seek: its edit list is honored, so the
 encoder delay at the start of AAC tracks is skipped like ELAN does, and
 picture and sound are in sync as in ELAN.
 An AAC encoder shifts its output by 1024 samples, which no player
@@ -169,7 +169,7 @@ nothing else), with \code{-use_editlist 0 -movflags +faststart}, without
 B-frames (\code{-bf 0}): with B-frames the picture of a file without edit
 list starts two frames after the sound. The frame rate is set explicitly
 (\code{-r}): after the trim the encoder would otherwise assume the time
-base as frame rate and, with a bit rate, write grey frames at the start.
+base as frame rate and, with a bit rate, write gray frames at the start.
 }
 \examples{
 act::helper_ffmpeg_args_clip(output = "cut.mp4", input = "video.mp4",

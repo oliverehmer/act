@@ -78,7 +78,7 @@ export_docx(
 
 \item{layoutRendered}{List or \code{NULL}; the result of \code{\link{helper_layout_render}} for the same transcript, filters, tiers, arrow, profile and symbol order. \code{NULL} computes the alignment; a result that is given is used as it is, so a second export of the same input does not align again. The caller has to make sure that it comes from the same input.}
 
-\item{insertRows}{Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"end"}: after the last line; \code{"mark"}: at the table mark with the number \code{mark}, see the option \code{act.layout.table.char}), \code{sec} (numeric), \code{mark} (integer; the table marks of the verbal tiers counted in print order) and \code{text} (character; the line the text output shows at that place, may be empty). The document gets one placeholder paragraph for each placed row, with the text \code{[[insert:<id>]]} behind the character U+E000, for the caller to replace; with \code{layoutRendered} the rows of that result are taken.}
+\item{insertRows}{Data.frame or \code{NULL}; rows to place between the blocks of the transcript, one row each, rows of the same place in their order: \code{id} (character, unique), \code{anchor} (\code{"time"}: after the block that holds the time \code{sec}; \code{"start"}: before the first line; \code{"end"}: after the last line; \code{"mark"}: at the table mark with the number \code{mark}, see the option \code{act.layout.table.char}), \code{sec} (numeric), \code{mark} (integer; the table marks of the verbal tiers counted in print order) and \code{text} (character; the line the text output shows at that place, may be empty). The document gets one placeholder paragraph for each placed row, with the text \code{[[insert:<id>]]} behind the character U+E000, for the caller to replace; with \code{layoutRendered} the rows of that result are taken.}
 }
 \value{
 Officer doc; transcript as object from library officer.
@@ -87,7 +87,7 @@ Officer doc; transcript as object from library officer.
 Writes a print transcript as a Word file. Everything about its look comes
 from a transcript profile (parameter \code{style}): mode (gat or score),
 width, line numbers, speaker acronyms, tier and character styles, the Word
-template and the advanced engine settings. Profiles are JSON files; the
+template and the advanced engine settings. Profiles are .json files; the
 ones shipped with act are listed by \code{helper_style_list()}, and
 \code{helper_style_read()} reads one for inspection or modification.
 }

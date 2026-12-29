@@ -17,8 +17,8 @@ Default is \code{0.05}.}
 A data.frame with one row per input file.
 }
 \description{
-Universal reader for media files. Supported formats: mp4, mov, wav, mp3
-(via ffprobe) and jpg, jpeg (via exifr/exiftool). Returns a data.frame
+Universal reader for media files. Supported formats: .mp4, .mov, .wav, .mp3
+(via ffprobe) and .jpg, .jpeg (via exifr/exiftool). Returns a data.frame
 with one row per file. All columns are always present; columns that do
 not apply to the file format are \code{NA}.
 }
@@ -31,8 +31,8 @@ Column groups:
 \code{mtime}
 \item video columns: \code{video.width}, \code{video.height}, \code{video.fps},
 \code{video.codec}, \code{video.bitrate}, \code{video.editlist.offset} (offset in
-seconds of the video track's edit list, read from the MP4/MOV header:
-raw time = time shown by players that honour the edit list + offset;
+seconds of the video track's edit list, read from the .mp4/.mov header:
+raw time = time shown by players that honor the edit list + offset;
 0 without edit list), \code{video.start.time} (start time of the file in
 seconds with the edit list ignored: FFmpeg counts a seek before the
 input from there)
@@ -50,7 +50,7 @@ The \code{comment} column carries consistency notes joined by \verb{; }. Example
 \code{"unsupported format"}.
 
 Priority for \code{startsec}: \code{act.startsec} tag wins. If absent, the
-timecode track value is used (MP4 tmcd stream). If neither, \code{NA}.
+timecode track value is used (.mp4 tmcd stream). If neither, \code{NA}.
 }
 \seealso{
 \code{\link[=helper_metadata_ffmpeg_args]{helper_metadata_ffmpeg_args()}}, \code{\link[=helper_metadata_exif_write]{helper_metadata_exif_write()}}

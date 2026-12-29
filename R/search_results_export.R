@@ -1,7 +1,7 @@
 #' Exports search results
 #' 
-#' Search results from a search object will be saved to a Excel-XLSX or a CSV (comma separated values) file.
-#' By default a XLSX file will be saved. If you want to save a CSV file, use \code{saveAsCSV=TRUE}.
+#' Search results from a search object will be saved to an .xlsx or a .csv (comma separated values) file.
+#' By default a .xlsx file will be saved. If you want to save a .csv file, use \code{saveAsCSV=TRUE}.
 #' Please note: 
 #' - The function will '=' signs at the beginning of annotation by ".=". This is because the content would be interpreted as the beginning of a formula (leading to an error).
 #' - In the case of writing to an excel file, line breaks will be replaced by "|". This is because line breaks will lead to an error.
@@ -9,8 +9,8 @@
 #' @param s Search object. Search object containing the results you wish to export.
 #' @param path Character string; path where file will be saved. Please add the suffix '.csv' or '.xlsx' to the file name.
 #' @param sheetName Character string, set the name of the excel sheet.
-#' @param saveAsCSV Logical; if \code{TRUE} results will be saved as CSV file; Logical; if \code{FALSE} a XLS file will be saved.
-#' @param encoding Character string; text encoding for CSV files.
+#' @param saveAsCSV Logical; if \code{TRUE} results will be saved as .csv file; Logical; if \code{FALSE} a .xls file will be saved.
+#' @param encoding Character string; text encoding for .csv files.
 #' @param separator Character; single character that is used to separate the columns.
 #' @param overwrite Logical; if \code{TRUE} existing files will be overwritten
 

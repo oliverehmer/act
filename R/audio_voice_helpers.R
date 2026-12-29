@@ -141,7 +141,7 @@ helper_audio_voice_needs <- function(voice) {
 #' Helper: Disguise the voice of a sound file
 #'
 #' Applies the steps of a voice specification (see
-#' \link{helper_audio_voice_check}) to a sound file and writes a WAV (16 bit)
+#' \link{helper_audio_voice_check}) to a sound file and writes a .wav (16 bit)
 #' with exactly the same number of samples and the same sample rate as the
 #' input. Every method keeps the number of channels. Wandering methods
 #' draw their random curves anew in every run; they are not written anywhere.
@@ -150,8 +150,8 @@ helper_audio_voice_needs <- function(voice) {
 #' \code{coarse}, \code{source} and \code{whisper} need Praat (pitch floor and
 #' ceiling are fixed at 75 and 600 Hz), \code{rbshift} needs Rubber Band.
 #'
-#' @param input Character; path of a sound file (WAV).
-#' @param output Character; path of the WAV to write. An existing file is not
+#' @param input Character; path of a sound file (.wav).
+#' @param output Character; path of the .wav to write. An existing file is not
 #'   replaced.
 #' @param voice List; the specification.
 #' @param work Character; an existing folder for the working copies of the
@@ -267,8 +267,8 @@ helper_audio_voice_apply <- function(input, output, voice, work = NULL) {
 #' filter graph of the mode \code{"hum"} of \link{helper_audio_filter_parts}
 #' mixes it into the marked ranges.
 #'
-#' @param input Character; path of a sound file (WAV).
-#' @param output Character; path of the WAV to write (mono, 44.1 kHz). An
+#' @param input Character; path of a sound file (.wav).
+#' @param output Character; path of the .wav to write (mono, 44.1 kHz). An
 #'   existing file is not replaced.
 #'
 #' @return The path of the output, invisibly. A missing Praat ends in an error
@@ -325,7 +325,7 @@ helper_audio_voice_kinds <- function() {
 
 #' Helper: Sampling rate, channels and length of a sound file
 #'
-#' @param path Character; path of a sound file (WAV).
+#' @param path Character; path of a sound file (.wav).
 #'
 #' @return List with \code{rate} (Hz), \code{samples} (per channel) and
 #'   \code{channels}. An error when the file holds no sound.
@@ -364,8 +364,8 @@ helper_audio_voice_rubberband_path <- function() .audio_voice_rubberband_path()
 #' measured, it must never be exported or passed on. Wandering curves are
 #' always drawn with the same seed.
 #'
-#' @param input Character; path of a WAV (16 bit).
-#' @param output Character; path of the WAV to write. An existing file is not
+#' @param input Character; path of a .wav (16 bit).
+#' @param output Character; path of the .wav to write. An existing file is not
 #'   replaced.
 #' @param steps List of steps as in \link{helper_audio_voice_check}.
 #' @param work Character; existing folder for the files in between. They stay

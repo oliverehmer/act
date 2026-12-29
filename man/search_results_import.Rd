@@ -21,7 +21,7 @@ search_results_import(
 
 \item{encoding}{Character string; text encoding in the case of CVS files.}
 
-\item{separator}{Character; single character that is used to separate the columns in CSV files.}
+\item{separator}{Character; single character that is used to separate the columns in .csv files.}
 }
 \value{
 Search object.

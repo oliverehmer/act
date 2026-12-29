@@ -69,7 +69,7 @@ helper_metadata_ffmpeg_argv <- function(sourcePath, startsec, clipID, fps = NULL
 }
 
 
-#' Write act.* tags into the EXIF UserComment of a JPG file
+#' Write act.* tags into the EXIF UserComment of a .jpg file
 #'
 #' Uses the bundled exiftool from the `exifr` package (which itself
 #' requires Perl on the system). When `exifr` is not installed or `perl`
@@ -82,7 +82,7 @@ helper_metadata_ffmpeg_argv <- function(sourcePath, startsec, clipID, fps = NULL
 #' Several files are tagged in ONE exiftool call (see
 #' [helper_metadata_exif_argv()]).
 #'
-#' @param file Character vector. Path(s) to the JPG file(s) to tag.
+#' @param file Character vector. Path(s) to the .jpg file(s) to tag.
 #' @param sourcePath Character vector. Full path to the source media file
 #'   each still was extracted from (recycled).
 #' @param startsec Numeric vector. Time in original source media, in seconds,
@@ -121,16 +121,16 @@ helper_metadata_exif_write <- function(file, sourcePath, startsec, clipID) {
 }
 
 
-#' Build the exiftool arguments that write act.* tags into JPG files
+#' Build the exiftool arguments that write act.* tags into .jpg files
 #'
 #' Returns the argument vector (without the program name) for ONE exiftool
-#' call that writes the EXIF `UserComment` of several JPG files, each with
+#' call that writes the EXIF `UserComment` of several .jpg files, each with
 #' its own value (\code{-execute} between the files, \code{-q} and
 #' \code{-overwrite_original} as common arguments). Used for direct writing
 #' ([helper_metadata_exif_write()]) and for the exiftool line in cut list
 #' scripts.
 #'
-#' @param file Character vector. Path(s) to the JPG file(s).
+#' @param file Character vector. Path(s) to the .jpg file(s).
 #' @param sourcePath Character vector. Source media file of each still (recycled).
 #' @param startsec Numeric vector. Time in the source media in seconds (recycled).
 #' @param clipID Character vector. Cut identifier (recycled).
@@ -158,8 +158,8 @@ helper_metadata_exif_argv <- function(file, sourcePath, startsec, clipID) {
 
 #' Read act.* metadata and container properties from media files
 #'
-#' Universal reader for media files. Supported formats: mp4, mov, wav, mp3
-#' (via ffprobe) and jpg, jpeg (via exifr/exiftool). Returns a data.frame
+#' Universal reader for media files. Supported formats: .mp4, .mov, .wav, .mp3
+#' (via ffprobe) and .jpg, .jpeg (via exifr/exiftool). Returns a data.frame
 #' with one row per file. All columns are always present; columns that do
 #' not apply to the file format are `NA`.
 #'
@@ -170,8 +170,8 @@ helper_metadata_exif_argv <- function(file, sourcePath, startsec, clipID) {
 #'   `mtime`
 #' - video columns: `video.width`, `video.height`, `video.fps`,
 #'   `video.codec`, `video.bitrate`, `video.editlist.offset` (offset in
-#'   seconds of the video track's edit list, read from the MP4/MOV header:
-#'   raw time = time shown by players that honour the edit list + offset;
+#'   seconds of the video track's edit list, read from the .mp4/.mov header:
+#'   raw time = time shown by players that honor the edit list + offset;
 #'   0 without edit list), `video.start.time` (start time of the file in
 #'   seconds with the edit list ignored: FFmpeg counts a seek before the
 #'   input from there)
@@ -189,7 +189,7 @@ helper_metadata_exif_argv <- function(file, sourcePath, startsec, clipID) {
 #' `"unsupported format"`.
 #'
 #' Priority for `startsec`: `act.startsec` tag wins. If absent, the
-#' timecode track value is used (MP4 tmcd stream). If neither, `NA`.
+#' timecode track value is used (.mp4 tmcd stream). If neither, `NA`.
 #'
 #' @param file Character. Single file path or a vector of paths.
 #' @param tolerance_sec Numeric. Absolute tolerance in seconds for the
