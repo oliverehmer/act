@@ -47,7 +47,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
                              min_description = 10L, lone_symbol_fill = 2L,
                              symbol_order = NULL, layer_order = NULL,
                              layer_rows = "person") {
-	set <- if (isTRUE(getOption("act.layout.parts.enabled", FALSE))) .align_and_render_parts else .align_and_render_runs
+	set <- if (isTRUE(getOption("act.layout.parts.enabled", TRUE))) .align_and_render_parts else .align_and_render_runs
 	set(ann, text_body_width, arrow_mode = arrow_mode, verbal_align = verbal_align, layout_mode = layout_mode,
 		symbol_merge = symbol_merge, time_tolerance = time_tolerance, time_tolerance_point = time_tolerance_point,
 		min_description = min_description, lone_symbol_fill = lone_symbol_fill, symbol_order = symbol_order,
@@ -315,6 +315,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	ann <- flattened$ann
 	pairs <- flattened$pairs
 	if (verbal_align) pairs <- rbind(pairs, .comment_bracket_pairs(ann, pairs))
+	if (verbal_align) pairs <- .pairs_from_below_turned(ann, pairs, resolve_reference_main(ann))
 
 	ref_main <- resolve_reference_main(ann)
 	ann <- .rect_sign_to_utterances(ann, ref_main)
@@ -822,6 +823,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		text_indent <- 0L
 		if (!is.null(ann$indent_mode) && !is.na(ann$indent_mode[i]) &&
 		    identical(ann$indent_mode[i], "text")) {
+			# (a blank typed in front of the text is no indent: ' Betina' stood one column right of 'beTIna;', 203_049)
+			ann$text[i] <<- stringr::str_remove(ann$text[i], "^\\s+")
 			unindented <- nchar(ann$text[i])
 			ann$text[i] <<- apply_text_indent(ann, i, rendered_cache, ref_main)
 			text_indent <- nchar(ann$text[i]) - unindented
@@ -1248,6 +1251,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 #   .pass_part_head()           the head cut to one part, with the row numbers of the part
 #   .pass_part_whole()          what a part reads of the whole print (first verbal row, layer rows of a mark)
 #   .pass_part_join()           one result table from the results of the parts, in the order of the whole print
+#   .pass_part_memo()           option act.layout.parts.memo: the result of a part kept for the next print
 #   .pass_part_check()          option act.layout.parts.check: the whole print set as well, differences reported
 # State: `.PASS$part` (head = the cut head, whole, rows = the rows of the part in the whole table, span = its share
 # of the progress), set by .align_and_render_parts() only and gone when it returns. The pass reads it at six
@@ -1268,23 +1272,36 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			lone_symbol_fill = lone_symbol_fill, symbol_order = symbol_order, layer_order = layer_order,
 			layer_rows = layer_rows)
 	}
+	arguments <- list(text_body_width, arrow_mode, verbal_align, layout_mode, symbol_merge, time_tolerance, time_tolerance_point,
+		min_description, lone_symbol_fill, symbol_order, layer_order, layer_rows, .pass_part_act_options())
 	head <- .align_pass_head(ann, text_body_width, verbal_align, layout_mode, time_tolerance, character(0))
 	if (nrow(head$ann) == 0L) return(runs(ann))
 	part_of <- .pass_part_rows(head)
 	parts <- unname(split(seq_along(part_of), part_of))
 	whole <- .pass_part_whole(head)
-	on.exit(.PASS$part <- NULL, add = TRUE)
+	on.exit({ .PASS$part <- NULL; .PASS$part_kept <- NULL }, add = TRUE)
 	results <- vector("list", length(parts))
+	fresh <- logical(length(parts))
 	done <- 0L
 	for (k in seq_along(parts)) {
 		.PASS$part <- list(head = .pass_part_head(head, parts[[k]]), whole = whole, rows = parts[[k]],
 			span = c(done, done + length(parts[[k]])) / nrow(head$ann))
-		results[[k]] <- runs(.PASS$part$head$ann)
+		results[[k]] <- .pass_part_memo(head, arguments, function() runs(.PASS$part$head$ann))
+		fresh[k] <- !isTRUE(.PASS$part_kept)
+		# (the end of the part on the bar of the print: a part taken from the memory reports nothing by itself)
+		.layout_progress_span(0, 95)
+		.layout_progress_at(1)
 		done <- done + length(parts[[k]])
 	}
 	.PASS$part <- NULL
 	joined <- .pass_part_join(head, results, parts)
-	if (isTRUE(getOption("act.layout.parts.check", FALSE))) joined <- .pass_part_check(runs(ann), joined, part_of)
+	# (for helper_layout_render(): the rows of the parts and the parts set anew; beside the result, which stays
+	# the result of a print set in one piece)
+	.PASS$parts_last <- list(rows = parts, fresh = fresh)
+	if (isTRUE(getOption("act.layout.parts.check", FALSE))) {
+		stale <- vapply(results, function(result) isTRUE(attr(result, "memo_differs")), logical(1))
+		joined <- .pass_part_check(runs(ann), joined, part_of, vapply(parts[stale], function(rows) rows[1], integer(1)))
+	}
 	joined
 }
 
@@ -1354,9 +1371,14 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 .pass_part_whole <- function(head) {
 	a <- head$ann
 	layer <- which(!(a$is_main %in% TRUE) & !is.na(a$align_chars))
+	# (for the key of the memory: every kind of layer row - tier, mode, person, the marks in its text - and its first row)
+	marks <- unique(c(head$mm_anchor_chars, head$point_chars))
+	kind <- paste(a$tierName[layer], a$align_mode[layer], if (is.null(a$person_rank)) "" else a$person_rank[layer],
+		vapply(a$content[layer], function(text) paste(marks[stringr::str_detect(text, stringr::fixed(marks))], collapse = ""), character(1)))
+	first <- if (length(layer) == 0L) integer(0) else vapply(split(layer, kind), min, integer(1))
 	list(first_main = .first_main_row(a),
 		frame = a[, intersect(c("tierName", "align_mode", "person_rank"), names(a)), drop = FALSE],
-		mark_rows = layer, mark_texts = a$content[layer], marks = nrow(head$mm_matches) > 0L)
+		mark_rows = layer, mark_texts = a$content[layer], marks = nrow(head$mm_matches) > 0L, mark_first = first)
 }
 
 # The marks that hang on a word are read where the pass widens its descriptions, so only in a print with a bound
@@ -1371,6 +1393,91 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 .pass_part_keys <- function(keys, rows) {
 	at <- match(as.integer(stringr::str_extract(keys, "^[0-9]+")), rows)
 	paste0(at, stringr::str_remove(keys, "^[0-9]+"))[!is.na(at)]
+}
+
+# ----- the memory of the parts -----
+# The result of a part is kept under a key of all it was set from (.pass_part_memo_key()); a part that comes again -
+# in the next print of the transcript after a change somewhere else - is taken from there. Option
+# act.layout.parts.memo; at most .PARTS_MEMO_MAX results, then the memory is emptied (as .LAYOUT_ROW_MEMO).
+# The line numbers of the rows are no part of the key: a part keeps its result when lines are added in front of
+# it, and takes the numbers of the print at hand (.pass_part_memo_numbers()).
+.PARTS_MEMO <- new.env(parent = emptyenv(), hash = TRUE)
+.PARTS_MEMO_MAX <- 5000L
+
+.pass_part_memo <- function(head, arguments, compute) {
+	.PASS$part_kept <- FALSE
+	if (!isTRUE(getOption("act.layout.parts.memo", TRUE))) return(compute())
+	part <- .PASS$part
+	key <- .pass_part_memo_key(part, head, arguments)
+	kept <- .PARTS_MEMO[[key]]
+	if (is.null(kept)) {
+		value <- compute()
+		if (length(.PARTS_MEMO) >= .PARTS_MEMO_MAX) rm(list = ls(.PARTS_MEMO, all.names = TRUE), envir = .PARTS_MEMO)
+		assign(key, value, envir = .PARTS_MEMO)
+		return(value)
+	}
+	value <- .pass_part_memo_numbers(kept, part$head$ann)
+	.PASS$part_kept <- TRUE
+	attr(value, "main_fragment_starts") <- head$main_fragment_starts
+	if (isTRUE(getOption("act.layout.parts.check", FALSE))) {
+		fresh <- compute()
+		if (!identical(fresh, value)) {
+			attr(fresh, "memo_differs") <- TRUE
+			.PASS$part_kept <- FALSE
+		}
+		return(fresh)
+	}
+	value
+}
+
+# The key: the head cut to the part without the line numbers (their width stays), the starts of the verbal
+# annotations at the time of the part (compute_anchors() asks whether one begins at the time of a mark, within
+# 0.05 s), what the part reads of the whole print, the arguments and the act options.
+# Of the whole print a part reads: whether the transcript begins in it, whether the print has a bound mark, and for
+# a mark without a partner the layer rows that use the mark anywhere - their tier, mode and person, and whether the
+# first of them stands in front of a row of the part (.block_row_order() ends on the row number).
+# Times and annotation ids stay in the key as they are: the result table carries them.
+.pass_part_memo_key <- function(part, head, arguments) {
+	slice <- part$head
+	a <- slice$ann
+	attr(a, "main_fragment_starts") <- NULL
+	numbers <- NULL
+	if (!is.null(a$line_number) && !is.null(a$prefix_first)) {
+		with_number <- !is.na(a$line_number) & nzchar(a$line_number) & startsWith(a$prefix_first, a$line_number)
+		numbers <- list(nchar(a$line_number), with_number,
+			ifelse(with_number, stringr::str_sub(a$prefix_first, nchar(a$line_number) + 1L), a$prefix_first))
+		a$line_number <- NULL
+		a$prefix_first <- NULL
+	}
+	span <- range(c(a$startsec, a$endsec), na.rm = TRUE)
+	starts <- head$main_fragment_starts
+	starts <- sort(starts[!is.na(starts) & starts >= span[1] - 0.1 & starts <= span[2] + 0.1])
+	whole <- part$whole
+	before <- vapply(whole$mark_first, function(row) sum(part$rows < row), integer(1))
+	digest::digest(list(a, numbers, slice$pairs, slice$mm_matches, slice$ref_main, slice$rect_forced, slice$rect_off_start,
+		slice$mm_anchor_chars, slice$point_chars, starts, match(whole$first_main, part$rows), whole$marks,
+		names(whole$mark_first), unname(before), arguments), algo = "md5")
+}
+
+# The act options in the key of a part: all but the three of the setting per part itself. They change nothing in
+# the result of a part, and the check mode (act.layout.parts.check) has to meet the results kept without it.
+.pass_part_act_options <- function() {
+	set <- options()
+	digest::digest(set[startsWith(names(set), "act.") & !startsWith(names(set), "act.layout.parts.")], algo = "md5")
+}
+
+# The kept result with the line numbers of the rows as they are now.
+.pass_part_memo_numbers <- function(kept, ann) {
+	if (is.null(ann$prefix_first) || identical(kept$prefix_first, ann$prefix_first)) return(kept)
+	for (i in which(kept$prefix_first != ann$prefix_first)) {
+		lines <- kept$rendered_lines[[i]]
+		mine <- startsWith(lines, kept$prefix_first[i])
+		lines[mine] <- paste0(ann$prefix_first[i], stringr::str_sub(lines[mine], nchar(kept$prefix_first[i]) + 1L))
+		kept$rendered_lines[[i]] <- lines
+	}
+	kept$prefix_first <- ann$prefix_first
+	kept$line_number <- ann$line_number
+	kept
 }
 
 # The head cut to the rows of one part, with the row numbers of the part.
@@ -1590,8 +1697,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 # The check of the option act.layout.parts.check: `whole` is the print set in one piece, `joined` the print set per
 # part. Every row and every table that differs is named in the attribute "parts_check" (row, part, what, where) and
 # as a warning of the kind "parts_differ" with both versions of the lines; the print stays the one set per part.
-.pass_part_check <- function(whole, joined, part_of) {
-	found <- list()
+.pass_part_check <- function(whole, joined, part_of, stale = integer(0)) {
+	found <- lapply(stale, function(part) data.frame(row = NA_integer_, part = part, what = "memo_differs", where = "result"))
 	warnings <- attr(joined, "render_warnings")
 	plain <- function(x) {
 		if (is.data.frame(x)) rownames(x) <- NULL
@@ -5894,7 +6001,50 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 	# `only`: the printed lines of the row to put out now (a follower whose
 	# lines answer brackets on different lines of its parent)
 	resumed <- list()
-	emit_group <- function(main_row, group_rows, out_group, only = NULL) {
+	# A follower stands between the printed lines of its parent row, and its own followers come with it. One of them
+	# can be a later annotation of the parent's tier: it then stood in front of the rest of the parent row - talk of a
+	# tier out of its order in time (208_005: 'preGUNta. ]' of 3305 s under '... esCUchen.' of 3308 s). Such a row is
+	# held (`hold`: the tier of the parent that still has lines to come) and set behind the last line of the parent.
+	held <- list()
+	# The same order for a row that is no part of the chain: (a) a row of its own (no follower: it has no bracket, or
+	# its bracket has no partner) that begins inside the turn of another speaker stood behind the whole chain of that
+	# turn (cespla066_012: "['hm.]" of 2760 s behind "[((risas))]" of 2765 s) - it is set in front of the first row of
+	# its tier in the chain that begins later; (b) of two followers under one line the one whose chain holds a later
+	# row of the other's tier comes second (1803_001).
+	chain_of <- function(main_row) {
+		found <- integer(0)
+		todo <- main_row
+		while (length(todo) > 0L) {
+			kids <- vapply(segments[seg_children[[as.character(todo[1])]]], function(seg) seg$main, integer(1))
+			kids <- setdiff(kids, c(found, main_row))
+			found <- c(found, kids)
+			todo <- c(todo[-1], kids)
+		}
+		found
+	}
+	later_of_tier <- function(chain, row) chain[result$tierName[chain] == result$tierName[row] & result$startsec[chain] > result$startsec[row] + 0.001]
+	early_before <- list()
+	is_early <- logical(length(segments))
+	top <- which(!is_child & vapply(segments, function(seg) identical(seg$kind, "group"), logical(1)))
+	for (s in top) {
+		chain <- chain_of(segments[[s]]$main)
+		if (length(chain) == 0L) next
+		for (s2 in top[top > s]) {
+			row <- segments[[s2]]$main
+			if (is_early[s2] || length(seg_children[[as.character(row)]]) > 0L) next
+			later <- later_of_tier(chain, row)
+			if (length(later) == 0L) next
+			key <- as.character(later[which.min(result$startsec[later])])
+			early_before[[key]] <- c(early_before[[key]], s2)
+			is_early[s2] <- TRUE
+		}
+	}
+	emit_early <- function(child_main, now) {
+		if (!(1L %in% now)) return(invisible(NULL))
+		for (s2 in early_before[[as.character(child_main)]]) emit_group(segments[[s2]]$main, segments[[s2]]$rows, segments[[s2]]$main)
+		early_before[[as.character(child_main)]] <<- NULL
+	}
+	emit_group <- function(main_row, group_rows, out_group, only = NULL, hold = NULL) {
 		main_lines <- result$rendered_lines[[main_row]]
 		n_main <- length(main_lines)
 		block_rows <- order_block_rows(union(group_rows, rows_for_main(main_row)),
@@ -6157,6 +6307,21 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 				cummax(at)
 			})
 		}
+		# the followers under line k, in their order; one whose chain holds a later row of the tier of another comes behind it
+		child_order <- function(k) {
+			at <- which(vapply(child_line, function(lines) any(lines == k), logical(1)))
+			if (length(at) < 2L) return(at)
+			mains <- vapply(segments[child_segs[at]], function(seg) seg$main, integer(1))
+			for (i in seq_along(at)[-1]) {
+				j <- i
+				while (j > 1L && length(later_of_tier(chain_of(mains[j - 1L]), mains[j])) > 0L) {
+					at[c(j - 1L, j)] <- at[c(j, j - 1L)]
+					mains[c(j - 1L, j)] <- mains[c(j, j - 1L)]
+					j <- j - 1L
+				}
+			}
+			at
+		}
 		point_buffer <- list()
 		flush_points <- function() {
 			if (length(point_buffer) == 0) return(invisible(NULL))
@@ -6257,17 +6422,27 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 				emit_layer_lines(row, selected, talk_above = main_talk[k])
 			}
 			flush_points()
-			for (c_idx in seq_along(child_line)) {
+			for (c_idx in child_order(k)) {
 				now <- which(child_line[[c_idx]] == k)
 				if (length(now) == 0L) next
 				child <- segments[[child_segs[c_idx]]]
-				emit_group(child$main, child$rows, out_group, only = now)
+				if (!is.null(hold) && identical(as.character(result$tierName[child$main]), hold)) {
+					held[[length(held) + 1L]] <<- list(child = child, now = now)
+					next
+				}
+				emit_early(child$main, now)
+				emit_group(child$main, child$rows, out_group, only = now, hold = if (!is.null(hold)) hold else if (k < (if (is.null(only)) n_main else max(only))) as.character(result$tierName[main_row]) else NULL)
 			}
+		}
+		if (is.null(hold) && length(held) > 0L) {
+			later <- held
+			held <<- list()
+			for (h in later) { emit_early(h$child$main, h$now); emit_group(h$child$main, h$child$rows, out_group, only = h$now) }
 		}
 	}
 
 	for (s in seq_along(segments)) {
-		if (is_child[s]) next
+		if (is_child[s] || is_early[s]) next
 		seg <- segments[[s]]
 		if (identical(seg$kind, "loose")) {
 			r <- seg$row
@@ -7851,7 +8026,10 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
 				finalize_line(continued = TRUE, restart_prefix = line_changed)
 			}
 			state$pending_g <- character(0)
-			placed_plan <- assemble(prefix_len + 1L)
+			# (the column of the second latch sign stands on the new line already: the bracket under its partner stood one
+			# column right of it, 204_008 '=     [llegamos re temPR]Ano;' under '[gamos temPRAno-  ]')
+			reserved <- as.integer(length(state$line_g) > 0L && state$line_g[length(state$line_g)] == LATCH_RESERVE_CHAR)
+			placed_plan <- assemble(prefix_len + 1L + reserved)
 			if (is.null(placed_plan)) {
 				placed_plan <- list(tg = token_g, off = offsets, pad = 0L)
 				record_placement(primary,
@@ -10367,6 +10545,45 @@ detect_phase_fill <- function(stretch_before, default_filler) {
 # ======================================================================
 # ==== source module: compute_bracket_pairs.R ====
 
+# A follower pairs with a bracket of an EARLIER annotation. Where annotations of one speaker are joined to one row,
+# the follower can stand in the row above the row it follows: the pair runs from below. The upper row is set first,
+# its bracket cannot go to a column further left, and the lower row - the origin - takes no column from it: the two
+# stood in different columns ('...dos trEs; [aHA;]' above '[UH: ] okAy' at the margin, 1301_021). Such a pair is
+# turned where the lower row begins with a bracket and all its brackets up to this one follow a row above: the lower
+# row then follows, as a row that begins with a bracket does everywhere else. Left as it is where the upper bracket
+# opens its row, or the two rows are interlocked (both stand at the margin).
+.pairs_from_below_turned <- function(ann, pairs, ref_main) {
+	if (nrow(pairs) == 0L) return(pairs)
+	starts <- function(row) isTRUE(stringr::str_detect(ann$content[row], "^\\s*\\["))
+	for (q in order(pairs$i_row, pairs$i_occurrence)) {
+		low <- pairs$i_row[q]
+		up <- pairs$j_row[q]
+		if (up >= low || !starts(low)) next
+		if (pairs$j_occurrence[q] == 1L && starts(up)) next
+		# (interlocked rows: the lower row follows the upper one with an earlier bracket, their lines alternate and both
+		# brackets stand at the margin - turned, only the order of two lines changed, layout case BOL l.36-38)
+		if (any(pairs$j_row == low & pairs$i_row == up & pairs$j_occurrence < pairs$i_occurrence[q])) next
+		# (not a row joined of several utterances that carries a joined plain row, a translation, where an utterance stands
+		# without a bracket of its own: its room is found on provisional columns - as a follower the row kept 25 blanks
+		# inside a line, nccsp25_001 l.17)
+		if (is.data.frame(ann$fragments[[low]]) && nrow(ann$fragments[[low]]) >= 2L &&
+		    !all(stringr::str_detect(ann$fragments[[low]]$content, "^\\s*\\["), na.rm = TRUE) &&
+		    any(ref_main %in% low & !ann$is_main & ann$join %in% TRUE)) next
+		# (only a pair of two: with a third speaker in the overlap the upper row was torn inside its bracket, 1101_005)
+		if (sum((pairs$i_row == low & pairs$i_occurrence == pairs$i_occurrence[q]) | (pairs$j_row == low & pairs$j_occurrence == pairs$i_occurrence[q])) > 1L ||
+		    sum((pairs$i_row == up & pairs$i_occurrence == pairs$j_occurrence[q]) | (pairs$j_row == up & pairs$j_occurrence == pairs$j_occurrence[q])) > 1L) next
+		# every earlier bracket of the lower row follows already, and this one follows nothing yet
+		follows <- pairs$j_occurrence[pairs$j_row == low]
+		if (!all(seq_len(pairs$i_occurrence[q] - 1L) %in% follows) || pairs$i_occurrence[q] %in% follows) next
+		turned <- pairs[q, , drop = FALSE]
+		pairs$i_row[q] <- turned$j_row
+		pairs$i_occurrence[q] <- turned$j_occurrence
+		pairs$j_row[q] <- turned$i_row
+		pairs$j_occurrence[q] <- turned$i_occurrence
+	}
+	pairs
+}
+
 # ===== VERBAL BRACKET PAIRING (time-interpolated) =====
 # Every opening bracket gets an interpolated time: annotation start +
 # duration * (grapheme position / annotation length). A follower annotation
@@ -10531,6 +10748,23 @@ compute_bracket_pairs <- function(ann) {
 		j <- u$j
 		if (u$double) {
 			used_targets <- character(0)
+			# Speakers who begin together, each with '[[': outer pairs with outer and inner with inner. The inner bracket
+			# looked only among brackets begun EARLIER and took one that had long been closed, on another line of the
+			# partner's row - its own '[' then stood alone on a line (208_005, three speakers).
+			together <- find_best(j, u$start, u$bracket_times[1], used_targets,
+			                      allow_consumed = FALSE, simultaneous_only = TRUE)
+			if (!is.null(together)) {
+				info_i <- bracket_info[[together[1]]]
+				at <- which(info_i$occurrence == info_i$occurrence[together[2]] + 1L)
+				if (length(at) == 1L && at == together[2] + 1L &&
+				    info_i$fragment_start[at] == info_i$fragment_start[together[2]] &&
+				    info_i$fragment_index[at] == info_i$fragment_index[together[2]] + 1L &&
+				    !j_consumed[[together[1]]][at]) {
+					add_pair(together[1], together[2], j, u$occ_sequence[1], u$bracket_times[1])
+					add_pair(together[1], at, j, u$occ_sequence[2], u$bracket_times[2])
+					next
+				}
+			}
 			inner_time <- u$bracket_times[2]
 			best_inner <- find_best(j, u$start, inner_time, used_targets,
 			                        allow_consumed = TRUE,
@@ -14906,9 +15140,10 @@ build_alignment_report <- function(result, plan, transcript_name,
 	out
 }
 
-.layout_assemble_lines <- function(plan, result, layout_mode, space_lines = TRUE, inserts = NULL) {
+.layout_assemble_lines <- function(plan, result, layout_mode, space_lines = TRUE, inserts = NULL, keys = FALSE) {
 	mondada <- identical(layout_mode, "mondada")
 	lines <- character(0)
+	from <- integer(0)
 	previous_main_row <- NA_integer_
 	emitted_any <- FALSE
 	# the insert rows before the first line: their texts, then a blank line (a blank line alone when they have none)
@@ -14931,6 +15166,7 @@ build_alignment_report <- function(result, plan, transcript_name,
 		}
 		if (isTRUE(result$show[row_p])) {
 			lines <- c(lines, plan$line[p])
+			from[length(lines)] <- p
 			if (isTRUE(result$is_main[row_p])) previous_main_row <- row_p
 			emitted_any <- TRUE
 		}
@@ -14942,7 +15178,77 @@ build_alignment_report <- function(result, plan, transcript_name,
 		}
 	}
 	if (emitted_any) lines <- c(lines, "")
+	length(from) <- length(lines)
+	if (keys) return(list(lines = lines, from = from))
 	lines
+}
+
+# What a reader of the print needs to exchange only the lines that changed (the viewer, 30.12.2026): for every printed
+# line a name that stays while its annotation stays ('<annotationID>:<n>', the n-th printed line of the row), the line
+# without its line number and without the line numbers named behind '->' (they move when lines are added in front), and
+# the part of the print it belongs to (named by the first row of the part).
+# A blank line in front of a line of the plan is named '<name of that line>:before', the blank line at the end 'end';
+# the lines of insert rows have no name.
+.layout_line_keys <- function(lines, plan, result, from, parts) {
+	base <- as.character(result$annotationID)
+	open <- is.na(base) | !nzchar(base)
+	base[open] <- paste0(result$tierName[open], "@", result$startsec[open])
+	set <- which(!is.na(from))
+	row <- plan$row[from[set]]
+	ids <- rep(NA_character_, length(lines))
+	ids[set] <- paste0(base[row], ":", stats::ave(seq_along(set), base[row], FUN = seq_along))
+	blank <- setdiff(set - 1L, c(set, 0L))
+	blank <- blank[!nzchar(lines[blank])]
+	ids[blank] <- paste0(ids[blank + 1L], ":before")
+	last <- length(lines)
+	if (last > 0L && is.na(ids[last]) && !nzchar(lines[last])) ids[last] <- "end"
+	bodies <- lines
+	numbered <- set[(result$is_main[row] %in% TRUE) & (result$number_lines[row] %in% TRUE)]
+	number <- stringr::str_extract(lines[numbered], "^ *[0-9]+")
+	found <- !is.na(number)
+	stringr::str_sub(bodies[numbered[found]], 1L, stringr::str_length(number[found])) <-
+		stringr::str_dup(" ", stringr::str_length(number[found]))
+	layer <- set[!(result$is_main[row] %in% TRUE)]
+	bodies[layer] <- stringr::str_replace_all(bodies[layer], "(?<=->)l\\.[0-9]+", "l.#")
+	line_parts <- rep(NA_character_, length(lines))
+	parts_set <- NULL
+	if (!is.null(parts)) {
+		first <- vapply(parts$rows, min, integer(1))
+		of_row <- integer(nrow(result))
+		for (k in seq_along(parts$rows)) of_row[parts$rows[[k]]] <- k
+		line_parts[set] <- base[first][of_row[row]]
+		parts_set <- base[first][parts$fresh]
+	}
+	list(ids = ids, bodies = bodies, parts = line_parts, set = parts_set)
+}
+
+#' Compare the lines of two prints of a transcript
+#'
+#' Says for every line of a print whether it is the line of the print before. The lines are found by their
+#' names (\code{lineIds} of \code{helper_layout_render}) and compared as text: a line called \code{"same"} is
+#' the same string as in the print before.
+#'
+#' @param before List; the result of \code{helper_layout_render} for the print before.
+#' @param after List; the result of \code{helper_layout_render} for the print now.
+#'
+#' @return Data.frame with one row per line of \code{after}: \code{line} (its number in \code{after$lines}),
+#'  \code{id}, \code{part}, \code{before} (the number of the line in \code{before$lines}, \code{NA} for a new
+#'  line) and \code{state}: \code{"same"} (the same string), \code{"moved"} (the same string but for the line
+#'  number at its start or for line numbers named behind an arrow, \code{->l.12}), \code{"changed"} (any other
+#'  difference, a new line, a line without a name). The attribute \code{removed} holds the names of the lines
+#'  of \code{before} that \code{after} does not have.
+#'
+#' @export
+helper_layout_lines_compare <- function(before, after) {
+	at <- match(after$lineIds, before$lineIds)
+	at[is.na(after$lineIds)] <- NA_integer_
+	state <- rep("changed", length(after$lines))
+	found <- which(!is.na(at))
+	state[found[after$lineBodies[found] == before$lineBodies[at[found]]]] <- "moved"
+	state[found[after$lines[found] == before$lines[at[found]]]] <- "same"
+	out <- data.frame(line = seq_along(after$lines), id = after$lineIds, part = after$lineParts, before = at, state = state)
+	attr(out, "removed") <- setdiff(before$lineIds[!is.na(before$lineIds)], after$lineIds)
+	out
 }
 
 #' Render a transcript with the alignment engine
@@ -15007,6 +15313,14 @@ build_alignment_report <- function(result, plan, transcript_name,
 #'  print order (\code{mark}, \code{tierName}, \code{annotationID}, \code{startsec}, \code{sec} the time of
 #'  the mark, \code{place} a time inside the letter after it, \code{pair} beside a line break mark,
 #'  \code{used} named by an insert row, \code{cut} the line breaks there).
+#'  For a reader that exchanges only the lines that changed: \code{lineIds} (character, one per element of
+#'  \code{lines}: \code{"<annotationID>:<n>"}, the n-th printed line of the annotation; a blank line in front
+#'  of it \code{"<that name>:before"}, the blank line at the end \code{"end"}; \code{NA} for the lines of insert rows),
+#'  \code{lineBodies} (the lines without the line number at their start and without the line numbers named
+#'  behind an arrow), \code{lineParts} (the part of the print the line belongs to, named by the first annotation
+#'  of the part; \code{NA} with \code{act.layout.parts.enabled} off) and \code{partsSet} (the names of the
+#'  parts that were set anew in this print, the others came from the memory of the parts; \code{NULL} with
+#'  \code{act.layout.parts.enabled} off). See \code{helper_layout_lines_compare}.
 #'
 #' @export
 helper_layout_render <- function(t,
@@ -15265,6 +15579,7 @@ helper_layout_render <- function(t,
 		                                table_marks_used = table_marks_used)
 		.layout_progress_start()
 		on.exit(.layout_progress_clear(), add = TRUE)
+		.PASS$parts_last <- NULL
 		result <- align_and_render(prep$engine_ann, prep$engine_width,
 		                           arrow_mode = prep$arrow_mode,
 		                           verbal_align = isTRUE(l[["brackets.align"]]),
@@ -15276,6 +15591,8 @@ helper_layout_render <- function(t,
 		                           symbol_order = symbol_order,
 		                           layer_order = layerOrder,
 		                           layer_rows = advanced$layer.rows)
+		parts_last <- .PASS$parts_last
+		.PASS$parts_last <- NULL
 		attr(result, "acronym_same") <- prep$acronym_same
 		.layout_progress_span(95, 100)
 		.layout_progress_at(0)
@@ -15304,7 +15621,7 @@ helper_layout_render <- function(t,
 		plan <- .layout_arrow_apply(plan, result, prep$arrow_field, insertArrowStartsec,
 		                            insertArrowEndsec, insertArrowTierName)
 		.layout_progress_end()
-		list(prep = prep, result = result, plan = plan)
+		list(prep = prep, result = result, plan = plan, parts = parts_last)
 	}
 	out <- run(0L)
 	# score mode: the number slot was sized from the annotation count; when
@@ -15315,8 +15632,10 @@ helper_layout_render <- function(t,
 	prep <- out$prep; result <- out$result; plan <- out$plan
 	# insert rows stand beside the plan: the print without them is the same print
 	inserts <- if (is.null(insertRows)) NULL else .layout_inserts(plan, result, insertRows, layout_mode, prep$table_marks)
-	lines <- .layout_assemble_lines(plan, result, layout_mode,
-	                                space_lines = isTRUE(profile$space.lines), inserts = inserts)
+	keyed <- .layout_assemble_lines(plan, result, layout_mode,
+	                                space_lines = isTRUE(profile$space.lines), inserts = inserts, keys = TRUE)
+	lines <- keyed$lines
+	keys <- .layout_line_keys(lines, plan, result, keyed$from, out$parts)
 	out <- list(lines = lines, plan = plan, result = result, transcript = t,
 	     engineWidth = prep$engine_width, layoutMode = layout_mode,
 	     anchors = .layout_collect_anchors(result),
@@ -15324,6 +15643,10 @@ helper_layout_render <- function(t,
 	     matches = attr(result, "mm_matches"),
 	     tableMarks = prep$table_marks)
 	if (!is.null(inserts)) out$inserts <- inserts
+	out$lineIds <- keys$ids
+	out$lineBodies <- keys$bodies
+	out$lineParts <- keys$parts
+	out$partsSet <- keys$set
 	out
 }
 

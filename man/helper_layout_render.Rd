@@ -89,6 +89,14 @@ and \code{reason} (why a row has no place). \code{tableMarks}: data.frame of the
 print order (\code{mark}, \code{tierName}, \code{annotationID}, \code{startsec}, \code{sec} the time of
 the mark, \code{place} a time inside the letter after it, \code{pair} beside a line break mark,
 \code{used} named by an insert row, \code{cut} the line breaks there).
+For a reader that exchanges only the lines that changed: \code{lineIds} (character, one per element of
+\code{lines}: \code{"<annotationID>:<n>"}, the n-th printed line of the annotation; a blank line in front
+of it \code{"<that name>:before"}, the blank line at the end \code{"end"}; \code{NA} for the lines of insert rows),
+\code{lineBodies} (the lines without the line number at their start and without the line numbers named
+behind an arrow), \code{lineParts} (the part of the print the line belongs to, named by the first annotation
+of the part; \code{NA} with \code{act.layout.parts.enabled} off) and \code{partsSet} (the names of the
+parts that were set anew in this print, the others came from the memory of the parts; \code{NULL} with
+\code{act.layout.parts.enabled} off). See \code{helper_layout_lines_compare}.
 }
 \description{
 Renders a single transcript into aligned print-transcript lines using the

@@ -230,7 +230,7 @@
 		description = "Character in annotation content that forces a manual line break in the alignment engine (corpus convention - do not change mid-project)"
 	),
 	act.layout.parts.enabled = list(
-		value       = FALSE,
+		value       = TRUE,
 		group       = "layout",
 		description = "Print transcripts are set per part: the rows that no bracket pair, mark or time ties to other rows are set alone and the results are put together. FALSE: the whole transcript is set in one piece"
 	),
@@ -238,6 +238,11 @@
 		value       = FALSE,
 		group       = "layout",
 		description = "With act.layout.parts.enabled: the transcript is also set in one piece and every row that differs is reported as a warning of the kind parts_differ (for tests; a print takes more than twice as long)"
+	),
+	act.layout.parts.memo = list(
+		value       = TRUE,
+		group       = "layout",
+		description = "With act.layout.parts.enabled: the result of every part is kept in memory, and a part that comes again unchanged in a later print is taken from there. FALSE: every part is set anew"
 	),
 	act.layout.figure.char = list(
 		value       = "#",
