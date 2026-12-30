@@ -229,6 +229,16 @@
 		group       = "layout",
 		description = "Character in annotation content that forces a manual line break in the alignment engine (corpus convention - do not change mid-project)"
 	),
+	act.layout.parts.enabled = list(
+		value       = FALSE,
+		group       = "layout",
+		description = "Print transcripts are set per part: the rows that no bracket pair, mark or time ties to other rows are set alone and the results are put together. FALSE: the whole transcript is set in one piece"
+	),
+	act.layout.parts.check = list(
+		value       = FALSE,
+		group       = "layout",
+		description = "With act.layout.parts.enabled: the transcript is also set in one piece and every row that differs is reported as a warning of the kind parts_differ (for tests; a print takes more than twice as long)"
+	),
 	act.layout.figure.char = list(
 		value       = "#",
 		group       = "layout",

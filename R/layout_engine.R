@@ -39,12 +39,27 @@ RECTANGLE_SIGN_LINES <- 3L
 
 # ===== TOP LEVEL =====
 
+# The layout of a table. With the option act.layout.parts.enabled it is set per part (SETTING PER PART, below).
+align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
+                             verbal_align = TRUE, layout_mode = "gat",
+                             symbol_merge = FALSE, time_tolerance = 0.5,
+                             time_tolerance_point = 0.2,
+                             min_description = 10L, lone_symbol_fill = 2L,
+                             symbol_order = NULL, layer_order = NULL,
+                             layer_rows = "person") {
+	set <- if (isTRUE(getOption("act.layout.parts.enabled", FALSE))) .align_and_render_parts else .align_and_render_runs
+	set(ann, text_body_width, arrow_mode = arrow_mode, verbal_align = verbal_align, layout_mode = layout_mode,
+		symbol_merge = symbol_merge, time_tolerance = time_tolerance, time_tolerance_point = time_tolerance_point,
+		min_description = min_description, lone_symbol_fill = lone_symbol_fill, symbol_order = symbol_order,
+		layer_order = layer_order, layer_rows = layer_rows)
+}
+
 # The layout, set once with the rectangles of the joined plain rows and, where
 # they tear a layer description, once without (the rule of today). A turn that
 # is worse with the rectangles is set with the rule of today (user 08.12.2026;
 # 212_001: the rectangles put "(2.3)" at the end of line 01 and tore
 # "+accomodates blanket+" over two blocks).
-align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
+.align_and_render_runs <- function(ann, text_body_width, arrow_mode = "stem",
                              verbal_align = TRUE, layout_mode = "gat",
                              symbol_merge = FALSE, time_tolerance = 0.5,
                              time_tolerance_point = 0.2,
@@ -117,6 +132,10 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 
 .layout_progress_span <- function(from, to) {
 	if (!exists("act.environment", mode = "environment") || !is.list(act.environment$layout_progress)) return(invisible(NULL))
+	if (!is.null(.PASS$part)) {
+		from <- 95 * .PASS$part$span[1] + from * diff(.PASS$part$span)
+		to <- 95 * .PASS$part$span[1] + to * diff(.PASS$part$span)
+	}
 	act.environment$layout_progress$from <- from
 	act.environment$layout_progress$to <- to
 	act.environment$layout_progress$sweeps <- 0L
@@ -323,7 +342,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	mondada <- identical(layout_mode, "mondada")
 	.MARK$early_log <- NULL
 
-	pass_head <- .pass_memo("head", list(ann, text_body_width, verbal_align, layout_mode, time_tolerance, rect_off_start),
+	pass_head <- if (!is.null(.PASS$part)) .pass_part_pass_head(rect_off_start) else .pass_memo("head", list(ann, text_body_width, verbal_align, layout_mode, time_tolerance, rect_off_start),
 		function() .align_pass_head(ann, text_body_width, verbal_align, layout_mode, time_tolerance, rect_off_start))
 	ann <- pass_head$ann
 	mm_anchor_chars <- pass_head$mm_anchor_chars
@@ -481,6 +500,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			if (identical(ann$text, text_before)) break
 		}
 	}
+	ann <- .pass_part_hanging(ann, mm_matches, setdiff(all_anchor_chars, "["))
 	# Room for the translations (user decision 2026-12-06): a part of a
 	# joined plain row begins under the first text character of its
 	# utterance. Where it would run into the next part the verbal line is
@@ -782,7 +802,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	lead_lines     <- vector("list", nrow(ann))
 	hang_lines     <- vector("list", nrow(ann))
 	wrap_lines     <- vector("list", nrow(ann))
-	report_list    <- list()
+	report_rows    <- vector("list", nrow(ann))
 	warning_list   <- list()
 
 	row_index <- seq_len(nrow(ann))
@@ -843,7 +863,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			targeted <- anchor_info$anchors[
 				!is.na(anchor_info$anchors$target_col), , drop = FALSE]
 			if (nrow(targeted) > 0 &&
-			    isTRUE(targeted$source_row[1] == .first_main_row(ann)) &&
+			    isTRUE(targeted$source_row[1] == .pass_part_first_main(ann)) &&
 			    isTRUE(targeted$target_line[1] == 1L)) {
 				lead_allowed <- FALSE
 			}
@@ -916,9 +936,11 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 					anchor_specs[[i]]$target_line[hit] + 1L
 			}
 		}
+		# (the report of a row is the one of its latest setting)
+		report_rows[i] <<- list(NULL)
 		if (nrow(result$placements) > 0) {
 			result$placements$row <- i
-			report_list[[length(report_list) + 1]] <<- result$placements
+			report_rows[[i]] <<- result$placements
 		}
 		rendered_cache[[i]] <<- list(
 			lines     = result$lines,
@@ -936,7 +958,6 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	# A break that does not bring the row inside the edge is taken back (user 23.12.2026, 1206_010 line 34).
 	main_order <- process_order[ann$is_main[process_order]]
 	text_given <- ann$text
-	report_given <- length(report_list)
 	room_tried <- character(0)
 	room_closed <- integer(0)
 	room_pending <- NULL
@@ -947,7 +968,6 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	# they met the old positions of the rows below them and a row far above changed (nccsp25_001 line 15)
 	main_from <- 1L
 	forward_set <- integer(0)
-	report_marks <- integer(length(main_order))
 	# (rule 10, below: the pass is set again from here with breaks more in the texts it began with)
 	torn_tried <- .PASS$memo$torn_in_vain
 	torn_first <- FALSE
@@ -959,7 +979,6 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		for (p in seq_along(main_order)) {
 			if (p < main_from) next
 			render_row(main_order[p])
-			report_marks[p] <- length(report_list)
 		}
 		main_from <- 1L
 		# A bracket whose only counterpart stands in a row further down is set before that row: where the counterpart
@@ -985,6 +1004,31 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 						forward_set <- c(forward_set, i)
 						render_row(i)
 						break
+					}
+					# The same where the row follows the bracket of the row further down (the pair runs from below), that bracket
+					# stands further left and the row goes on behind the line of its own bracket: the partner cannot stand under
+					# the bracket there. The row had no anchor at its first setting; set again, it breaks in front of its bracket
+					# (203_049 '[no impor]ta en qu\u00e9' / 'PIE.' above 'es [LIbre.]'). Kept only where the bracket then stands on
+					# the last line of the row, in the column of its partner.
+					line_of <- function(row, occurrence) {
+						at <- rendered_cache[[row]]$positions
+						c(at$line[at$char == "[" & at$occurrence == occurrence], NA_integer_)[1]
+					}
+					if (any(far < col_of(i, own), na.rm = TRUE) && any(pairs$j_row == i & pairs$j_occurrence == own & pairs$i_row %in% partner$row) &&
+					    isTRUE(line_of(i, own) < length(rendered_lines[[i]]))) {
+						before <- list(text = ann$text[i], lines = rendered_lines[[i]], cache = rendered_cache[[i]], specs = anchor_specs[[i]],
+						               plain = plain_targets[[i]], lead = lead_lines[[i]], hang = hang_lines[[i]], wrap = wrap_lines[[i]],
+						               reports = report_rows[[i]], warnings = warning_list)
+						render_row(i)
+						if (!isTRUE(line_of(i, own) == length(rendered_lines[[i]])) || !isTRUE(col_of(i, own) %in% far)) {
+							ann$text[i] <- before$text
+							rendered_lines[i] <- list(before$lines); rendered_cache[i] <- list(before$cache); anchor_specs[i] <- list(before$specs)
+							plain_targets[i] <- list(before$plain); lead_lines[i] <- list(before$lead); hang_lines[i] <- list(before$hang)
+							wrap_lines[i] <- list(before$wrap); report_rows[i] <- list(before$reports); warning_list <- before$warnings
+						} else {
+							forward_set <- c(forward_set, i)
+							break
+						}
 					}
 				}
 			}
@@ -1033,16 +1077,17 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		}
 		if (!is.null(change)) {
 			text_given[change$row] <- change$text
-			ann$text[main_order] <- text_given[main_order]
 			# The rows above the broken row stay as they are set, the rows from it on are set as at their first setting:
 			# what they left behind is taken away. Set again on it, a row met the old places of the rows below it and
 			# took another form, though nothing had changed for it (203_049: a break in row 47 moved '[YA;]' of row 34
 			# to a line of its own).
 			main_from <- match(change$row, main_order)
 			again <- main_order[main_from:length(main_order)]
+			# (their working text as well: the rows above keep the text their lines were set from)
+			ann$text[again] <- text_given[again]
 			rendered_cache[again] <- list(NULL)
 			forward_set <- setdiff(forward_set, again)
-			report_list <- report_list[seq_len(if (main_from > 1L) report_marks[main_from - 1L] else report_given)]
+			report_rows[again] <- list(NULL)
 			next
 		}
 		# The layer rows are set on the finished main layout. A description that still runs beyond the edge there
@@ -1122,7 +1167,6 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		if (is.null(change)) break
 		text_given[change$row] <- change$text
 		ann$text <- text_given
-		report_list <- report_list[seq_len(report_given)]
 	}
 
 	early_found <- .search_early_break_find(.MARK$early_log, rendered_cache, ann, all_anchor_chars, text_body_width)
@@ -1132,15 +1176,11 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	ann$lead_lines <- lead_lines
 	ann$hang_lines <- hang_lines
 	ann$wrap_lines <- wrap_lines
-	report_so_far <- if (length(report_list) > 0) {
-		do.call(rbind, report_list)
-	} else {
-		NULL
-	}
+	report_so_far <- do.call(rbind, report_rows[process_order[order(!ann$is_main[process_order])]])
 	indented <- apply_indent_alignment(ann, report_so_far, all_anchor_chars,
 	                                   text_body_width)
 	ann <- indented$ann
-	if (!is.null(report_so_far)) report_list <- list(indented$report)
+	if (!is.null(report_so_far)) report_so_far <- indented$report
 	ann <- .pad_lone_symbol_lines(ann, all_anchor_chars, lone_symbol_fill, text_body_width)
 	ann <- .last_word_down_after_shift(ann, text_body_width)
 	# Both steps above can shift a verbal line to the right; the rows with
@@ -1161,8 +1201,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		ann$rendered_lines[[i]] <- gsub(KEEP_TOGETHER_CHAR, " ", started$lines, fixed = TRUE)
 		ann$plain_line_targets[[i]] <- started$targets
 	}
-	attr(ann, "anchor_report") <- if (length(report_list) > 0) {
-		do.call(rbind, report_list)
+	attr(ann, "anchor_report") <- if (!is.null(report_so_far)) {
+		report_so_far
 	} else {
 		data.frame(char = character(0), occurrence = integer(0),
 		           target_col = integer(0), placed_col = integer(0),
@@ -1194,6 +1234,395 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	left <- .mark_places_leave(ann, ann_frame, mm_frame, fold, .MARK$kind, align_chars_typed, anchor_chars_typed)
 	attr(left, "early_found") <- early_found
 	left
+}
+
+# ===== SETTING PER PART =====
+# A print falls into parts: sets of rows that no rule of the pass ties to a row outside (.pass_part_edges()). With
+# the option act.layout.parts.enabled the beginning of the pass (.align_pass_head(): rows joined, bracket pairs,
+# matching of the marks) runs once over the whole table; the runs, the searches and the passes run per part, on the
+# rows of the part alone, and the results are put together (.pass_part_join()). Without the option none of this
+# runs. How to read it:
+#   .align_and_render_parts()   the whole way: head, parts, one .align_and_render_runs() per part, join, check
+#   .pass_part_edges()          the ONE place that says which rows belong together
+#   .pass_part_rows()           the parts from the edges
+#   .pass_part_head()           the head cut to one part, with the row numbers of the part
+#   .pass_part_whole()          what a part reads of the whole print (first verbal row, layer rows of a mark)
+#   .pass_part_join()           one result table from the results of the parts, in the order of the whole print
+#   .pass_part_check()          option act.layout.parts.check: the whole print set as well, differences reported
+# State: `.PASS$part` (head = the cut head, whole, rows = the rows of the part in the whole table, span = its share
+# of the progress), set by .align_and_render_parts() only and gone when it returns. The pass reads it at six
+# places: .render_pass() (the head; .pass_part_hanging()), .pass_part_first_main(), apply_cluster_symbol_order()
+# (.pass_part_mark_rows(), .pass_part_frame(), .pass_part_whole_rows()), .layout_progress_span().
+
+.align_and_render_parts <- function(ann, text_body_width, arrow_mode = "stem",
+                                    verbal_align = TRUE, layout_mode = "gat",
+                                    symbol_merge = FALSE, time_tolerance = 0.5,
+                                    time_tolerance_point = 0.2,
+                                    min_description = 10L, lone_symbol_fill = 2L,
+                                    symbol_order = NULL, layer_order = NULL,
+                                    layer_rows = "person") {
+	runs <- function(table) {
+		.align_and_render_runs(table, text_body_width, arrow_mode = arrow_mode, verbal_align = verbal_align,
+			layout_mode = layout_mode, symbol_merge = symbol_merge, time_tolerance = time_tolerance,
+			time_tolerance_point = time_tolerance_point, min_description = min_description,
+			lone_symbol_fill = lone_symbol_fill, symbol_order = symbol_order, layer_order = layer_order,
+			layer_rows = layer_rows)
+	}
+	head <- .align_pass_head(ann, text_body_width, verbal_align, layout_mode, time_tolerance, character(0))
+	if (nrow(head$ann) == 0L) return(runs(ann))
+	part_of <- .pass_part_rows(head)
+	parts <- unname(split(seq_along(part_of), part_of))
+	whole <- .pass_part_whole(head)
+	on.exit(.PASS$part <- NULL, add = TRUE)
+	results <- vector("list", length(parts))
+	done <- 0L
+	for (k in seq_along(parts)) {
+		.PASS$part <- list(head = .pass_part_head(head, parts[[k]]), whole = whole, rows = parts[[k]],
+			span = c(done, done + length(parts[[k]])) / nrow(head$ann))
+		results[[k]] <- runs(.PASS$part$head$ann)
+		done <- done + length(parts[[k]])
+	}
+	.PASS$part <- NULL
+	joined <- .pass_part_join(head, results, parts)
+	if (isTRUE(getOption("act.layout.parts.check", FALSE))) joined <- .pass_part_check(runs(ann), joined, part_of)
+	joined
+}
+
+# Which rows the pass ties together, as edges between rows of the table after the head:
+#   pair     a bracket and its partner
+#   match    a layer mark and the verbal mark it stands under
+#   parent   a row and the verbal row it belongs to (translation, gloss, layer)
+#   follows  a verbal row that begins with '[' and the row of its tier that ends where it begins
+#            (apply_speaker_continuation() reads the printed line of that row)
+#   time     a layer mark without a partner and the verbal rows at its time; a picture mark also the verbal row that
+#            begins next (.main_place_at_time() puts the mark there)
+.pass_part_edges <- function(head) {
+	a <- head$ann
+	main <- which(a$is_main %in% TRUE)
+	ref <- head$ref_main
+	edges <- list(
+		data.frame(from = head$pairs$i_row, to = head$pairs$j_row, kind = rep("pair", nrow(head$pairs))),
+		data.frame(from = head$mm_matches$layer_row, to = head$mm_matches$main_row, kind = rep("match", nrow(head$mm_matches))),
+		data.frame(from = which(!is.na(ref)), to = ref[!is.na(ref)], kind = rep("parent", sum(!is.na(ref)))))
+	add <- function(from, to, kind) {
+		if (length(to) > 0L) edges[[length(edges) + 1L]] <<- data.frame(from = rep(from, length(to)), to = to, kind = rep(kind, length(to)))
+	}
+	for (i in main) {
+		if (!isTRUE(stringr::str_detect(stringr::str_trim(a$content[i]), "^\\["))) next
+		before <- main[main < i & a$tierName[main] == a$tierName[i] & abs(a$endsec[main] - a$startsec[i]) < .MARK_SEAM]
+		if (length(before) > 0L) add(i, max(before), "follows")
+	}
+	for (i in which(!(a$is_main %in% TRUE))) {
+		times <- if (is.null(a$symbol_times_table)) NULL else a$symbol_times_table[[i]]
+		if (!is.data.frame(times) || nrow(times) == 0L) next
+		mine <- head$mm_matches[head$mm_matches$layer_row == i, , drop = FALSE]
+		free <- !(paste(times$char, times$occurrence) %in% paste(mine$char, mine$layer_occurrence))
+		for (time in unique(times$time[free & !is.na(times$time)])) {
+			rows <- main[a$startsec[main] - 0.05 <= time & a$endsec[main] + 0.05 >= time]
+			if (identical(a$align_mode[i], "point")) {
+				later <- main[a$startsec[main] > time]
+				if (length(later) > 0L) rows <- c(rows, later[which.min(a$startsec[later])])
+			}
+			add(i, rows, "time")
+		}
+	}
+	edges <- do.call(rbind, edges)
+	edges <- edges[!is.na(edges$from) & !is.na(edges$to) & edges$from >= 1L & edges$to >= 1L &
+		edges$from <= nrow(a) & edges$to <= nrow(a), , drop = FALSE]
+	rownames(edges) <- NULL
+	edges
+}
+
+# The part of every row: the smallest row of the rows it is tied to.
+.pass_part_rows <- function(head) {
+	edges <- .pass_part_edges(head)
+	part <- seq_len(nrow(head$ann))
+	root <- function(x) {
+		while (part[x] != x) x <- part[x]
+		x
+	}
+	for (q in seq_len(nrow(edges))) {
+		a <- root(edges$from[q])
+		b <- root(edges$to[q])
+		if (a != b) part[max(a, b)] <- min(a, b)
+	}
+	vapply(seq_along(part), root, integer(1))
+}
+
+# What a part reads of the whole print: the verbal row the transcript begins with, and the layer rows with their
+# typed text (a mark without a partner is sorted by the tiers that use it anywhere in the transcript).
+.pass_part_whole <- function(head) {
+	a <- head$ann
+	layer <- which(!(a$is_main %in% TRUE) & !is.na(a$align_chars))
+	list(first_main = .first_main_row(a),
+		frame = a[, intersect(c("tierName", "align_mode", "person_rank"), names(a)), drop = FALSE],
+		mark_rows = layer, mark_texts = a$content[layer], marks = nrow(head$mm_matches) > 0L)
+}
+
+# The marks that hang on a word are read where the pass widens its descriptions, so only in a print with a bound
+# mark. A part without one belongs to such a print all the same: its rows get what the whole pass gives them.
+.pass_part_hanging <- function(ann, mm_matches, mark_chars) {
+	if (is.null(.PASS$part) || nrow(mm_matches) > 0L || !isTRUE(.PASS$part$whole$marks)) return(ann)
+	ann$hanging_marks <- .main_hanging_marks(ann, mark_chars)
+	ann
+}
+
+# Keys "main row:utterance" (or "main row:*") with the row numbers of the part; keys of other rows are left out.
+.pass_part_keys <- function(keys, rows) {
+	at <- match(as.integer(stringr::str_extract(keys, "^[0-9]+")), rows)
+	paste0(at, stringr::str_remove(keys, "^[0-9]+"))[!is.na(at)]
+}
+
+# The head cut to the rows of one part, with the row numbers of the part.
+.pass_part_head <- function(head, rows) {
+	local <- rep(NA_integer_, nrow(head$ann))
+	local[rows] <- seq_along(rows)
+	a <- head$ann[rows, , drop = FALSE]
+	rownames(a) <- NULL
+	attr(a, "main_fragment_starts") <- head$main_fragment_starts
+	pairs <- head$pairs[head$pairs$i_row %in% rows | head$pairs$j_row %in% rows, , drop = FALSE]
+	matches <- head$mm_matches[head$mm_matches$layer_row %in% rows | head$mm_matches$main_row %in% rows, , drop = FALSE]
+	pairs$i_row <- local[pairs$i_row]
+	pairs$j_row <- local[pairs$j_row]
+	matches$layer_row <- local[matches$layer_row]
+	matches$main_row <- local[matches$main_row]
+	if (anyNA(pairs$i_row) || anyNA(pairs$j_row) || anyNA(matches$layer_row) || anyNA(matches$main_row)) {
+		stop("a bracket pair or a mark match leaves its part")
+	}
+	rownames(pairs) <- NULL
+	rownames(matches) <- NULL
+	attr(matches, "cluster_splits") <- NULL
+	attr(matches, "ann_updated") <- NULL
+	list(ann = a, mm_anchor_chars = head$mm_anchor_chars, point_chars = head$point_chars,
+		main_fragment_starts = head$main_fragment_starts, pairs = pairs, ref_main = local[head$ref_main[rows]],
+		rect_forced = .pass_part_keys(head$rect_forced, rows), rect_off_start = .pass_part_keys(head$rect_off_start, rows),
+		mm_matches = matches)
+}
+
+# The head of a pass inside a part: the cut head; the rectangles taken off come from the run, as in the whole print.
+.pass_part_pass_head <- function(rect_off_start) {
+	slice <- .PASS$part$head
+	slice$rect_off_start <- c(.rect_off_but_forced(rect_off_start, slice$rect_forced, slice$ann), slice$rect_off_start)
+	slice
+}
+
+# The verbal row the transcript begins with, as a row of the table in the pass (NA: it lies in another part).
+.pass_part_first_main <- function(ann) {
+	part <- .PASS$part
+	if (is.null(part)) return(.first_main_row(ann))
+	match(part$whole$first_main, part$rows)
+}
+
+# The layer rows that use the mark `char` in their text, the table that holds their tier, mode and person, and rows
+# of the pass as rows of that table: inside a part the whole print, else the table of the pass.
+.pass_part_mark_rows <- function(ann, char) {
+	part <- .PASS$part
+	if (!is.null(part)) return(part$whole$mark_rows[.mark_kind_in_text(part$whole$mark_texts, char)])
+	layer <- which(!(ann$is_main %in% TRUE) & !is.na(ann$align_chars))
+	layer[.mark_kind_in_text(ann$text[layer], char)]
+}
+.pass_part_frame <- function(ann) if (is.null(.PASS$part)) ann else .PASS$part$whole$frame
+.pass_part_whole_rows <- function(rows) if (is.null(.PASS$part)) rows else .PASS$part$rows[rows]
+
+# The place of every row in the order the pass sets the rows of the whole print: the verbal rows, then the other
+# rows behind the last verbal row they take a mark from (as `process_order` in .render_pass()).
+.pass_part_rank <- function(head) {
+	a <- head$ann
+	index <- seq_len(nrow(a))
+	key <- pmax(index, ifelse(is.na(head$ref_main), index, head$ref_main))
+	for (layer_row in unique(head$mm_matches$layer_row)) {
+		key[layer_row] <- max(key[layer_row], max(head$mm_matches$main_row[head$mm_matches$layer_row == layer_row]))
+	}
+	main <- a$is_main %in% TRUE
+	rank <- integer(nrow(a))
+	rank[order(!main, key, index)] <- index
+	rank
+}
+
+# One result table from the results of the parts: every row at its place, the row numbers of the whole print in
+# the columns and attributes, the tables in the order of the whole print.
+.pass_part_join <- function(head, results, parts) {
+	n <- nrow(head$ann)
+	row_fields <- c("row", "main_row", "layer_row", "source_row", "i_row", "j_row")
+	whole_rows <- function(frame, rows) {
+		if (!is.data.frame(frame) || nrow(frame) == 0L) return(frame)
+		for (field in intersect(row_fields, names(frame))) frame[[field]] <- rows[frame[[field]]]
+		frame
+	}
+	bind <- function(name) {
+		frames <- lapply(seq_along(results), function(k) {
+			frame <- whole_rows(attr(results[[k]], name), parts[[k]])
+			if (is.data.frame(frame) && nrow(frame) > 0L) frame$.part <- rep(k, nrow(frame))
+			frame
+		})
+		frames <- frames[vapply(frames, is.data.frame, logical(1))]
+		if (length(frames) == 0L) return(NULL)
+		filled <- frames[vapply(frames, nrow, integer(1)) > 0L]
+		out <- if (length(filled) == 0L) frames[[1]] else do.call(rbind, filled)
+		rownames(out) <- NULL
+		out
+	}
+	rank <- .pass_part_rank(head)
+	# the bracket pairs: the order of the head, pairs a pass made behind them
+	pair_key <- function(p) paste(p$i_row, p$i_occurrence, p$j_row, p$j_occurrence)
+	pairs <- bind("bracket_pairs")
+	if (is.null(pairs)) pairs <- cbind(head$pairs[0, , drop = FALSE], .part = integer(0))
+	at <- match(pair_key(pairs), pair_key(head$pairs))
+	sorted <- order(is.na(at), at, seq_along(at))
+	pair_new <- integer(nrow(pairs))
+	pair_new[sorted] <- seq_along(sorted)
+	pair_part <- pairs$.part
+	pairs <- pairs[sorted, setdiff(names(pairs), ".part"), drop = FALSE]
+	rownames(pairs) <- NULL
+	columns <- unique(unlist(lapply(results[order(-lengths(results))], names)))
+	joined <- data.frame(row = seq_len(n))[, 0, drop = FALSE]
+	for (column in columns) {
+		as_list <- any(vapply(results, function(result) is.list(result[[column]]), logical(1)))
+		value <- if (as_list) vector("list", n) else NULL
+		for (k in seq_along(results)) {
+			x <- results[[k]][[column]]
+			if (is.null(x)) next
+			if (column == "anchor_specs") {
+				mine <- pair_new[which(pair_part == k)]
+				x <- lapply(x, function(specs) {
+					if (!is.data.frame(specs) || nrow(specs) == 0L) return(specs)
+					specs$source_row <- parts[[k]][specs$source_row]
+					specs$pair_id <- mine[specs$pair_id]
+					specs
+				})
+			}
+			if (is.factor(x)) x <- as.character(x)
+			if (is.null(value)) value <- rep(x[NA_integer_][1], n)
+			value[parts[[k]]] <- x
+		}
+		joined[[column]] <- value
+	}
+	attr(joined, "main_fragment_starts") <- head$main_fragment_starts
+	# the marks: a pass keeps the rows of the head in their order and puts the rows it adds (a seam mark split in two)
+	# behind them; so the rows of the head come to their place and the added rows of all parts stand at the end
+	matches <- bind("mm_matches")
+	if (!is.null(matches) && nrow(matches) > 0L) {
+		at <- rep(Inf, nrow(matches))
+		for (k in unique(matches$.part)) {
+			mine <- which(matches$.part == k)
+			given <- which(head$mm_matches$layer_row %in% parts[[k]])
+			both <- seq_len(min(length(mine), length(given)))
+			at[mine[both]] <- given[both]
+		}
+		matches <- matches[order(at, seq_along(at)), , drop = FALSE]
+		at <- at[order(at, seq_along(at))]
+		# (a row added is a copy of a row of the head and R names it after that row, made unique among all names. The
+		# part named it after the same row, among its own names: from that name the row is found, and the name is made
+		# again among the names of the whole table - so the table is the table of the whole pass down to its row names)
+		names_new <- as.character(at)
+		names_new[is.infinite(at)] <- NA_character_
+		for (r in which(is.na(names_new))) {
+			k <- matches$.part[r]
+			mine <- which(matches$.part == k)
+			own <- rownames(attr(results[[k]], "mm_matches"))
+			place <- match(r, mine)
+			before <- own[seq_len(place - 1L)]
+			from <- which(vapply(before, function(name) identical(utils::tail(make.unique(c(before, name), sep = ""), 1L), own[place]), logical(1)))
+			base <- if (length(from) >= 1L) names_new[mine[from[1]]] else as.character(r)
+			names_new[r] <- utils::tail(make.unique(c(names_new[!is.na(names_new)], base), sep = ""), 1L)
+		}
+		rownames(matches) <- if (any(is.infinite(at))) make.unique(names_new, sep = "") else NULL
+	}
+	if (!is.null(matches)) {
+		matches$.part <- NULL
+		attr(matches, "cluster_splits") <- attr(head$mm_matches, "cluster_splits")
+	}
+	attr(joined, "mm_matches") <- matches
+	# what the rows reported: in the order the pass sets the rows (as the pass itself puts its report together)
+	report <- bind("anchor_report")
+	if (!is.null(report)) {
+		if (nrow(report) > 0L) report <- report[order(rank[report$row], seq_len(nrow(report))), , drop = FALSE]
+		report$.part <- NULL
+		rownames(report) <- NULL
+	}
+	attr(joined, "anchor_report") <- report
+	warnings <- unlist(lapply(seq_along(results), function(k) lapply(attr(results[[k]], "render_warnings"), function(w) {
+		if (!is.null(w$row)) w$row <- parts[[k]][w$row]
+		w
+	})), recursive = FALSE)
+	if (length(warnings) > 0L) {
+		warning_rank <- vapply(warnings, function(w) if (is.null(w$row) || is.na(w$row)) 0L else rank[w$row], integer(1))
+		warnings <- warnings[order(warning_rank, seq_along(warnings))]
+	}
+	attr(joined, "render_warnings") <- if (is.null(warnings)) list() else warnings
+	attr(joined, "bracket_pairs") <- pairs
+	events <- bind("merge_events")
+	if (!is.null(events)) {
+		if (!is.null(events$row) && nrow(events) > 0L) events <- events[order(events$row), , drop = FALSE]
+		events$.part <- NULL
+		rownames(events) <- NULL
+	}
+	attr(joined, "merge_events") <- events
+	ref <- rep(NA_integer_, n)
+	for (k in seq_along(results)) ref[parts[[k]]] <- parts[[k]][attr(results[[k]], "ref_main")]
+	attr(joined, "ref_main") <- ref
+	attr(joined, "cluster_splits") <- attr(head$mm_matches, "cluster_splits")
+	# the rectangles: read by the runs of a part only, kept with the rows of the whole print
+	turn_keys <- function(name) unlist(lapply(seq_along(results), function(k) {
+		keys <- attr(results[[k]], name)
+		if (length(keys) == 0L) return(character(0))
+		first <- stringr::str_match(keys, "^([0-9]+)([|]([0-9]+))?(.*)$")
+		paste0(parts[[k]][as.integer(first[, 2])], ifelse(is.na(first[, 4]), "", paste0("|", parts[[k]][as.integer(first[, 4])])), first[, 5])
+	}), use.names = FALSE)
+	turns <- sort(unique(unlist(lapply(seq_along(results), function(k) parts[[k]][attr(results[[k]], "rect_turns")]))))
+	# (a pass names no turn as one NA, see the end of .render_pass())
+	attr(joined, "rect_turns") <- if (length(turns) == 0L) NA_integer_ else turns
+	attr(joined, "rect_off") <- turn_keys("rect_off")
+	attr(joined, "rect_torn") <- turn_keys("rect_torn")
+	map <- vector("list", n)
+	has_map <- FALSE
+	for (k in seq_along(results)) {
+		own <- attr(results[[k]], "merge_map")
+		if (!is.null(own)) {
+			map[parts[[k]]] <- own
+			has_map <- TRUE
+		}
+	}
+	if (has_map) attr(joined, "merge_map") <- map
+	joined
+}
+
+# The check of the option act.layout.parts.check: `whole` is the print set in one piece, `joined` the print set per
+# part. Every row and every table that differs is named in the attribute "parts_check" (row, part, what, where) and
+# as a warning of the kind "parts_differ" with both versions of the lines; the print stays the one set per part.
+.pass_part_check <- function(whole, joined, part_of) {
+	found <- list()
+	warnings <- attr(joined, "render_warnings")
+	plain <- function(x) {
+		if (is.data.frame(x)) rownames(x) <- NULL
+		x
+	}
+	if (nrow(whole) != nrow(joined)) {
+		found[[1L]] <- data.frame(row = NA_integer_, part = NA_integer_, what = "part_differs", where = "rows")
+	} else {
+		for (i in seq_len(nrow(whole))) {
+			for (column in c("rendered_lines", "anchor_specs")) {
+				if (identical(plain(whole[[column]][[i]]), plain(joined[[column]][[i]]))) next
+				found[[length(found) + 1L]] <- data.frame(row = i, part = part_of[i], what = "part_differs", where = column)
+				if (column == "rendered_lines") {
+					warnings[[length(warnings) + 1L]] <- list(kind = "parts_differ", row = i, tier = joined$tierName[i],
+						startsec = joined$startsec[i], endsec = joined$endsec[i], content = joined$content[i], part = part_of[i],
+						whole = whole$rendered_lines[[i]], parts = joined$rendered_lines[[i]])
+				}
+			}
+		}
+		for (name in c("bracket_pairs", "mm_matches", "anchor_report", "render_warnings")) {
+			if (identical(plain(attr(whole, name)), plain(attr(joined, name)))) next
+			found[[length(found) + 1L]] <- data.frame(row = NA_integer_, part = NA_integer_, what = "part_differs", where = name)
+		}
+	}
+	attr(joined, "parts_check") <- if (length(found) == 0L) {
+		data.frame(row = integer(0), part = integer(0), what = character(0), where = character(0))
+	} else {
+		do.call(rbind, found)
+	}
+	attr(joined, "render_warnings") <- warnings
+	joined
 }
 
 # ===== PASS 1: MEASURE THE MAIN ROWS =====
@@ -11065,7 +11494,6 @@ apply_cluster_symbol_order <- function(ann, mm_matches, mm_anchor_chars, symbol_
                                        layer_order = NULL,
                                        layer_rows = "person") {
 	if (is.null(ann$text)) return(ann)
-	layer_rows_all <- which(!(ann$is_main %in% TRUE) & !is.na(ann$align_chars))
 	for (main_row in which(ann$is_main %in% TRUE)) {
 		graphemes <- helper_text_graphemes_split(ann$text[main_row])
 		is_mark <- graphemes %in% mm_anchor_chars
@@ -11085,14 +11513,14 @@ apply_cluster_symbol_order <- function(ann, mm_matches, mm_anchor_chars, symbol_
 			if (length(at) < 2L) next
 			rows <- lapply(at, function(index) {
 				own <- .main_symbol_rows(mm_matches, main_row, graphemes, index)
-				if (length(own) > 0) return(own)
+				if (length(own) > 0) return(.pass_part_whole_rows(own))
 				# a mark without a partner takes the place of the tiers that use
 				# it in their text - the align chars of a layer are the same for
 				# every person (706_002: "%" of StuF2 sorted as one of TeaF)
-				layer_rows_all[.mark_kind_in_text(ann$text[layer_rows_all], graphemes[index])]
+				.pass_part_mark_rows(ann, graphemes[index])
 			})
 			candidates <- unique(unlist(rows))
-			place <- match(candidates, .block_row_order(ann, candidates, speaker,
+			place <- match(candidates, .block_row_order(.pass_part_frame(ann), candidates, speaker,
 			                                            layer_order, layer_rows))
 			key <- vapply(rows, function(r) {
 				if (length(r) == 0) return(length(candidates) + 1)
@@ -11374,7 +11802,7 @@ apply_mm_span_stretch <- function(ann, mm_matches, all_anchor_chars,
                                   text_body_width = Inf, early_off = NULL) {
 	ann <- .edge_blanks_take(ann, all_anchor_chars)
 	lead_first <- if (is.null(ann$lead_first)) rep(FALSE, nrow(ann)) else ann$lead_first
-	first_main <- .first_main_row(ann)
+	first_main <- .pass_part_first_main(ann)
 	if (nrow(mm_matches) == 0) return(ann)
 	# Widening only helps when both symbols end up on the SAME rendered
 	# line - across a line break the layer text has the full width anyway
