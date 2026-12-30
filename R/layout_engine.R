@@ -316,6 +316,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	pairs <- flattened$pairs
 	if (verbal_align) pairs <- rbind(pairs, .comment_bracket_pairs(ann, pairs))
 	if (verbal_align) pairs <- .pairs_from_below_turned(ann, pairs, resolve_reference_main(ann))
+	ann$room_waits <- seq_len(nrow(ann)) %in% attr(pairs, "room_waits")
+	attr(pairs, "room_waits") <- NULL
 
 	ref_main <- resolve_reference_main(ann)
 	ann <- .rect_sign_to_utterances(ann, ref_main)
@@ -534,7 +536,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			if (plain_rows) {
 				ann <- apply_plain_room(ann, measured, ref_main, text_body_width,
 				                        mm_matches = mm_matches, anchor_chars = all_anchor_chars,
-				                        closing_first = !is.null(symbol_order), rect_off = rect_off, mondada = mondada)
+				                        closing_first = !is.null(symbol_order), rect_off = rect_off, mondada = mondada, pairs = pairs)
 			}
 			if (identical(ann$text, text_before)) {
 				ann <- .drop_lone_word_breaks(ann, all_anchor_chars)
@@ -645,7 +647,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 						arrow_mode, all_anchor_chars, mondada = mondada)
 					ann <- apply_plain_room(ann, measured, ref_main, text_body_width,
 					                        mm_matches = mm_matches, anchor_chars = all_anchor_chars,
-					                        closing_first = !is.null(symbol_order), rect_off = rect_off, mondada = mondada)
+					                        closing_first = !is.null(symbol_order), rect_off = rect_off, mondada = mondada, pairs = pairs)
 					if (identical(ann$text, before)) break
 				}
 			}
@@ -4328,6 +4330,17 @@ apply_indent_alignment <- function(ann, report, anchor_chars,
 	if (length(line) == 0) n_main else line[1]
 }
 
+# The rows a row follows with a bracket, and the rows those follow: a change in any of them moves its columns.
+.pairs_rows_followed <- function(pairs, row) {
+	found <- integer(0)
+	new <- row
+	while (length(new) > 0L) {
+		new <- setdiff(unique(pairs$i_row[pairs$j_row %in% new]), c(found, row))
+		found <- c(found, new)
+	}
+	found
+}
+
 # One step of making room for the parts of the joined plain rows of a
 # verbal row, on the measured lines (see the call for the rule):
 #   - a part that would meet the part before it on the same printed line:
@@ -4340,13 +4353,16 @@ apply_indent_alignment <- function(ann, report, anchor_chars,
 # Only the first such place of a row is changed; the caller measures again.
 apply_plain_room <- function(ann, measured, ref_main, text_body_width,
                              mm_matches = NULL, anchor_chars = character(0), closing_first = FALSE,
-                             rect_off = character(0), mondada = FALSE) {
+                             rect_off = character(0), mondada = FALSE, pairs = NULL) {
 	plain <- which(!ann$is_main & ann$join %in% TRUE & !is.na(ref_main) &
 	               vapply(seq_len(nrow(ann)), function(j) {
 	               	.layer_is_plain(ann$align_chars[j], ann$align_mode[j])
 	               }, logical(1)))
 	if (length(plain) == 0L) return(ann)
-	for (main_row in unique(ref_main[plain])) {
+	changed <- integer(0)
+	for (main_row in sort(unique(ref_main[plain]))) {
+		# such a row waits while a row it follows changes on this pass: its brackets stand in columns about to move
+		if (isTRUE(ann$room_waits[main_row]) && !is.null(pairs) && any(.pairs_rows_followed(pairs, main_row) %in% changed)) next
 		key <- .row_memo_key("room", .row_memo_fields(ann, c(main_row, which(ref_main %in% main_row))),
 			measured[[main_row]]$lines, text_body_width,
 			if (is.null(mm_matches)) NULL else mm_matches[mm_matches$main_row %in% main_row, , drop = FALSE],
@@ -4356,6 +4372,7 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 			kept <- .row_memo_keep(key, .plain_room_row(main_row, plain, ann, measured, ref_main, text_body_width,
 				mm_matches, anchor_chars, closing_first, rect_off)$text[main_row])
 		}
+		if (!identical(ann$text[main_row], kept)) changed <- c(changed, main_row)
 		ann$text[main_row] <- kept
 	}
 	ann
@@ -4988,15 +5005,26 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 		# behind its start the part moves to the left until it fits, instead
 		# of running down the edge one word per line. A word longer than the
 		# room moves it too: no line may run past the width.
+		flutter <- NULL
+		rest_col <- col
 		if (is.finite(limit)) {
 			room <- limit - col + 1L
-			if (nchar(text) > room && room < (limit - own_pad) / 2) {
+			first_word <- nchar(strsplit(text, " ", fixed = TRUE)[[1]][1])
+			if (nchar(text) > room && room < (limit - own_pad) / 2 && first_word <= room) {
+				# the part begins where its original begins and runs on in the next row; only that row moves to the left, as
+				# far as it must (user 30.12.2026; until then the whole part moved left, 203_049 l.10)
+				head <- .plain_part_chunks(text, room)[1]
+				rest <- stringr::str_trim(stringr::str_sub(text, nchar(head) + 1L))
+				rest_col <- max(own_pad + 1L, min(col, limit - nchar(rest) + 1L))
+				flutter <- c(head, .plain_part_chunks(rest, limit - rest_col + 1L))
+			} else if (nchar(text) > room && room < (limit - own_pad) / 2) {
 				col <- max(own_pad + 1L, limit - nchar(text) + 1L)
 			}
 			longest <- max(nchar(strsplit(text, " ", fixed = TRUE)[[1]]))
-			if (col + longest - 1L > limit) col <- max(own_pad + 1L, limit - longest + 1L)
+			if (is.null(flutter) && col + longest - 1L > limit) col <- max(own_pad + 1L, limit - longest + 1L)
 		}
-		chunks <- .plain_part_chunks(text, if (is.finite(limit)) limit - col + 1L else Inf)
+		chunks <- if (!is.null(flutter)) flutter else .plain_part_chunks(text, if (is.finite(limit)) limit - col + 1L else Inf)
+		if (is.null(flutter)) rest_col <- col
 		if (!is.null(open_line) &&
 		    (!identical(open_target, target) || nchar(open_line) + 1L > col - 1L)) close_line()
 		if (is.null(open_line)) {
@@ -5006,7 +5034,7 @@ apply_plain_room <- function(ann, measured, ref_main, text_body_width,
 		open_line <- paste0(open_line, strrep(" ", col - 1L - nchar(open_line)), chunks[1])
 		if (length(chunks) > 1L) {
 			close_line()
-			lines <- c(lines, paste0(prefix, strrep(" ", col - 1L - own_pad), chunks[-1]))
+			lines <- c(lines, paste0(prefix, strrep(" ", rest_col - 1L - own_pad), chunks[-1]))
 			targets <- c(targets, rep(target, length(chunks) - 1L))
 		}
 	}
@@ -6042,6 +6070,16 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 		talk <- which(seq_along(graphemes) > nchar(result$prefix_cont[row]) & stringr::str_detect(graphemes, "^[\\p{L}\\p{N}]$"))
 		list(line = as.integer(place$line), first = length(talk) > 0L && isTRUE(place$col <= talk[1]))
 	}
+	# whether printed line `line` of a row begins with the beginning of one of its annotations
+	next_begins <- function(row, line) {
+		fragments <- .row_fragments(result, row)
+		if (!is.data.frame(fragments) || nrow(fragments) < 2L) return(FALSE)
+		for (start in fragments$startsec[-1]) {
+			place <- line_at(start, row)
+			if (!is.null(place) && place$line == line && place$first) return(TRUE)
+		}
+		FALSE
+	}
 	loose_at <- list()
 	if (isTRUE(embed_overlaps)) for (s in top) {
 		parent <- segments[[s]]$main
@@ -6502,9 +6540,11 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 				emit_layer_lines(row, selected, talk_above = main_talk[k])
 			}
 			flush_points()
+			set_inside <- integer(0)
 			for (c_idx in child_order(k)) {
 				now <- which(child_line[[c_idx]] == k)
 				if (length(now) == 0L) next
+				if (c_idx %in% set_inside) next
 				child <- segments[[child_segs[c_idx]]]
 				if (!is.null(hold) && identical(as.character(result$tierName[child$main]), hold)) {
 					held[[length(held) + 1L]] <<- list(child = child, now = now)
@@ -6524,8 +6564,32 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 							skip_lines[[as.character(main_row)]] <<- n_main
 							# (a later row of several lines under a line inside the follower would tear the follower: it waits for its end,
 							# 'ser YO.> ...' stood four lines behind its row, nccsp06_002 l.45-51)
-							if (length(result$rendered_lines[[first]]) <= 1L || hit$line[1] == length(result$rendered_lines[[child$main]])) hold_child <- NULL
+							# (where the next line of the follower begins an annotation nothing is torn: the later row stands under its
+							# partner, '[contentinuam]os' stood behind '[((whistles))]' of the follower, 204_003 l.206-208)
+							if (length(result$rendered_lines[[first]]) <= 1L || hit$line[1] == length(result$rendered_lines[[child$main]]) || next_begins(child$main, hit$line[1] + 1L)) hold_child <- NULL
 						}
+					}
+				}
+				# A further follower of the line that begins before the second line of this follower stands in front of that
+				# line, under its bracket: the lines stand in the order of their time (1805_002: '[(no (.) no] me parece-)' stood
+				# behind two later lines, three lines from its partner). Only where the second line begins an annotation: an
+				# annotation is not torn around another speaker.
+				if (is.null(hold) && is.null(only) && is.null(hold_child) && length(now) >= 2L && is.null(inject[[as.character(child$main)]])) {
+					fragments <- .row_fragments(result, child$main)
+					second <- NA_real_
+					if (is.data.frame(fragments)) for (start in fragments$startsec[-1]) {
+						place <- line_at(start, child$main)
+						if (!is.null(place) && place$line == now[2] && place$first) second <- start
+					}
+					rest <- child_order(k)
+					rest <- rest[seq_along(rest) > match(c_idx, rest)]
+					for (c2 in rest) {
+						other <- segments[[child_segs[c2]]]
+						if (is.na(second) || !all(child_line[[c2]] == k) || result$startsec[other$main] >= second - 0.001) next
+						if (identical(as.character(result$tierName[other$main]), as.character(result$tierName[child$main]))) next
+						inject[[as.character(child$main)]] <<- list(line = now[2], row = other$main, rows = other$rows, group = out_group, only = NULL)
+						set_inside <- c(set_inside, c2)
+						break
 					}
 				}
 				emit_group(child$main, child$rows, out_group, only = now, hold = hold_child)
@@ -7087,6 +7151,25 @@ tokenize_content <- function(text, whole = Inf, first_room = whole, mondada = FA
 	if (length(graphemes) == 0) return(list())
 	kind <- ifelse(graphemes == HARD_BREAK_CHAR, "break",
 	        ifelse(stringr::str_detect(graphemes, "^\\s$"), "space", "word"))
+	# a comment '((...))' stays on one line like a word (user 30.12.2026: '((TeaL and ES2 join as a couple and start' /
+	# 'dancing))', 206_003): its blanks are no break points, as long as the comment fits a line. Only a comment that
+	# stands free: one typed against an overlap bracket or the next comment ('[((claps 0.2))][((claps' / '0.6))]') stands
+	# in the columns of its partners and breaks where it must (measured: such a row kept whole ran to column 71, 207_021)
+	opens <- which(graphemes == "(" & c(graphemes[-1], "") == "(")
+	closes <- which(graphemes == ")" & c(graphemes[-1], "") == ")")
+	done <- 0L
+	for (open in opens) {
+		if (open <= done) next
+		close <- closes[closes > open + 1L][1]
+		if (is.na(close)) break
+		done <- close + 1L
+		if (done - open + 1L > whole || any(kind[open:done] == "break")) next
+		if (open > 1L && kind[open - 1L] != "space") next
+		# (nor one behind the opening of a stretch, '<<all> ((eso xxx aSI));>': the opening stays with what it holds, 210_006)
+		if (open > 2L && graphemes[open - 2L] == ">") next
+		if (done < length(graphemes) && graphemes[done + 1L] %in% c("[", "]", "(", ")")) next
+		kind[open:done][kind[open:done] == "space"] <- "word"
+	}
 	run_id <- cumsum(c(TRUE, kind[-1] != kind[-length(kind)] |
 	                          kind[-1] == "break"))
 	tokens <- list()
@@ -10672,6 +10755,7 @@ detect_phase_fill <- function(stretch_before, default_filler) {
 }
 .pairs_from_below_turned <- function(ann, pairs, ref_main) {
 	if (nrow(pairs) == 0L) return(pairs)
+	waits <- integer(0)
 	starts <- function(row) isTRUE(stringr::str_detect(ann$content[row], "^\\s*\\["))
 	for (q in order(pairs$i_row, pairs$i_occurrence)) {
 		low <- pairs$i_row[q]
@@ -10691,12 +10775,12 @@ detect_phase_fill <- function(stretch_before, default_filler) {
 			last <- earlier[which.max(pairs$j_occurrence[earlier])]
 			if (!(near(up, pairs$i_occurrence[last], pairs$j_occurrence[q]) && near(low, pairs$j_occurrence[last], pairs$i_occurrence[q]))) next
 		}
-		# (not a row joined of several utterances that carries a joined plain row, a translation, where an utterance stands
-		# without a bracket of its own: its room is found on provisional columns - as a follower the row kept 25 blanks
-		# inside a line, nccsp25_001 l.17)
+		# (a row joined of several utterances that carries a joined plain row, a translation, where an utterance stands
+		# without a bracket of its own: turned as well, and the room of its translation waits for the rows it follows -
+		# found on their provisional columns the row kept 25 blanks inside a line, nccsp25_001 l.17)
 		if (is.data.frame(ann$fragments[[low]]) && nrow(ann$fragments[[low]]) >= 2L &&
 		    !all(stringr::str_detect(ann$fragments[[low]]$content, "^\\s*\\["), na.rm = TRUE) &&
-		    any(ref_main %in% low & !ann$is_main & ann$join %in% TRUE) && !.pair_below_closed(ann$fragments[[low]]$content, pairs$i_occurrence[pairs$i_row == low & pairs$j_row < low])) next
+		    any(ref_main %in% low & !ann$is_main & ann$join %in% TRUE) && !.pair_below_closed(ann$fragments[[low]]$content, pairs$i_occurrence[pairs$i_row == low & pairs$j_row < low])) waits <- c(waits, low)
 		# (only a pair of two: with a third speaker in the overlap the upper row was torn inside its bracket, 1101_005)
 		if (sum((pairs$i_row == low & pairs$i_occurrence == pairs$i_occurrence[q]) | (pairs$j_row == low & pairs$j_occurrence == pairs$i_occurrence[q])) > 1L ||
 		    sum((pairs$i_row == up & pairs$i_occurrence == pairs$j_occurrence[q]) | (pairs$j_row == up & pairs$j_occurrence == pairs$j_occurrence[q])) > 1L) next
@@ -10709,6 +10793,7 @@ detect_phase_fill <- function(stretch_before, default_filler) {
 		pairs$j_row[q] <- turned$i_row
 		pairs$j_occurrence[q] <- turned$i_occurrence
 	}
+	attr(pairs, "room_waits") <- unique(waits)
 	pairs
 }
 
