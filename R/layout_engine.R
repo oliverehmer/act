@@ -316,6 +316,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	pairs <- flattened$pairs
 	if (verbal_align) pairs <- rbind(pairs, .comment_bracket_pairs(ann, pairs))
 	if (verbal_align) pairs <- .pairs_from_below_turned(ann, pairs, resolve_reference_main(ann))
+	if (verbal_align && identical(layout_mode, "gat")) ann <- .third_speaker_behind_partner(ann, pairs)
 	ann$room_waits <- seq_len(nrow(ann)) %in% attr(pairs, "room_waits")
 	attr(pairs, "room_waits") <- NULL
 
@@ -681,6 +682,20 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			}, max_blanks = SMALL_SHORTAGE_MAX)
 	}
 	ann <- .search_shrink_apply(ann, all_anchor_chars, asks$fill_back)
+	# the closing brackets of a pair stand in one column (user 30.12.2026): what widened the inside of one bracket since
+	# the fill (room for a description or a translation) is given to its partner too
+	if (verbal_align && nrow(pairs) > 0L) {
+		measured <- .render_main_positions(ann, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
+		measure_row <- function(tried, i) {
+			.render_main_row(tried, i, measured, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
+		}
+		measure_all <- function(tried) .render_main_positions(tried, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
+		ann <- .bracket_keep_whole(ann, pairs, measured, measure_all)
+		measured <- measure_all(ann)
+		ann <- .follower_overwide_break(ann, pairs, measured, measure_all, text_body_width)
+		measured <- measure_all(ann)
+		ann <- .bracket_fill_again(ann, pairs, measured, measure_row)
+	}
 	# The early break is asked once more on the layout that stays (above), after the rounds that undo folds: a mark
 	# folded from two typed ones that such a break brought to the start of a line stood once, and the description
 	# that ends there ran on with an arrow (208_032 'aHI+? (-)' / '+cuando abren'). Asked again on this layout.
@@ -923,7 +938,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 				nchar(ann$prefix_cont[i]),
 				if (is.null(ann$hanging_marks)) NULL else ann$hanging_marks[[i]])
 			result$lines <- .drop_space_after_leading_mark(
-				result$lines, all_anchor_chars, nchar(ann$prefix_cont[i]))
+				result$lines, all_anchor_chars, nchar(ann$prefix_cont[i]), width = width_i)
 			result$lines <- .duplicate_latch_at_break(
 				result$lines, nchar(ann$prefix_cont[i]), width_i)
 		}
@@ -1902,7 +1917,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		setdiff(all_anchor_chars, "["), nchar(ann$prefix_cont[i]),
 		if (is.null(ann$hanging_marks)) NULL else ann$hanging_marks[[i]])
 	result$lines <- .drop_space_after_leading_mark(result$lines,
-		all_anchor_chars, nchar(ann$prefix_cont[i]))
+		all_anchor_chars, nchar(ann$prefix_cont[i]), width = width_i)
 	result$lines <- gsub(KEEP_TOGETHER_CHAR, " ", result$lines,
 	                     fixed = TRUE)
 	list(lines     = result$lines,
@@ -3625,6 +3640,48 @@ concatenate_mondada_rows <- function(ann, anchor_char_set,
 			                             collapse = "")
 		}
 	}
+	ann
+}
+
+# gat prints the rows in the order of their time. A row of a third speaker without a bracket that begins between a
+# row with a bracket and the row with its partner stands behind the partner: the partner stands on the next line, as
+# in mondada (user 30.12.2026, 204_027: 'CLAro.' stood between '[UO:    ]' and '[eXACto.]'). A row of one of the two
+# speakers keeps its place (the talk of a speaker stays in its order), a pause too. The two rows change their line
+# numbers, so the numbers follow the printed order; interleave_layer_lines() changes their places.
+.third_speaker_behind_partner <- function(ann, pairs) {
+	# (the head of the print is built a second time on the same rows where a mark was moved: the numbers change once)
+	if (!is.null(ann$behind_partner)) return(ann)
+	ann$behind_partner <- rep(FALSE, nrow(ann))
+	if (is.null(pairs) || nrow(pairs) == 0L) return(ann)
+	main <- which(ann$is_main)
+	k <- 2L
+	while (k < length(main)) {
+		up <- main[k - 1L]
+		mid <- main[k]
+		low <- main[k + 1L]
+		tiers <- as.character(ann$tierName[c(up, mid, low)])
+		if (any((pairs$i_row == up & pairs$j_row == low) | (pairs$i_row == low & pairs$j_row == up)) && !(mid %in% c(pairs$i_row, pairs$j_row)) &&
+		    !(tiers[2] %in% tiers[c(1L, 3L)]) && !isTRUE(ann$pause_only[mid]) && !isTRUE(ann$pause_only[low]) &&
+		    !is.na(ann$content[mid]) && !stringr::str_detect(ann$content[mid], stringr::fixed("["))) {
+			ann$behind_partner[mid] <- TRUE
+			ann <- .line_numbers_swap(ann, mid, low)
+			k <- k + 2L
+		} else {
+			k <- k + 1L
+		}
+	}
+	ann
+}
+
+# Two rows change their line numbers, in the column and in the prefix of the first line.
+.line_numbers_swap <- function(ann, a, b) {
+	if (is.null(ann$line_number) || is.null(ann$prefix_first)) return(ann)
+	numbers <- ann$line_number[c(a, b)]
+	if (anyNA(numbers) || !all(nzchar(numbers)) || nchar(numbers[1]) != nchar(numbers[2])) return(ann)
+	if (!all(startsWith(ann$prefix_first[c(a, b)], numbers))) return(ann)
+	ann$prefix_first[a] <- paste0(numbers[2], stringr::str_sub(ann$prefix_first[a], nchar(numbers[1]) + 1L))
+	ann$prefix_first[b] <- paste0(numbers[1], stringr::str_sub(ann$prefix_first[b], nchar(numbers[2]) + 1L))
+	ann$line_number[c(a, b)] <- numbers[c(2L, 1L)]
 	ann
 }
 
@@ -6095,19 +6152,19 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 			if (result$startsec[row] < result$startsec[parent] - 0.001 || result$startsec[row] >= result$endsec[parent] - 0.001) next
 			later <- which(fragments$startsec >= result$startsec[row] - 0.001)
 			if (length(later) == 0L) next
-			# (an annotation without a letter, a pause, has no place of its own: the next one)
-			place <- NULL
-			while (length(later) > 0L && is.null(place <- line_at(fragments$startsec[later[1]], parent))) later <- later[-1]
-			if (is.null(place)) next
-			# in front of the line that this annotation begins; else behind the line it begins in - where the next line
-			# begins the next annotation, or where the row would stand two line breaks late or more (an annotation is torn
-			# around another speaker only then)
-			at <- if (place$first && place$line >= 2L) place$line - 1L else place$line
-			if (at >= n_parent) next
-			if (!(place$first && place$line >= 2L) && n_parent - at < 2L) {
-				next_one <- if (length(later) > 1L) line_at(fragments$startsec[later[2]], parent) else NULL
-				if (is.null(next_one) || !(next_one$first && next_one$line == at + 1L)) next
+			# in front of the first printed line that begins an annotation of the turn which begins with the row or later.
+			# Never inside an annotation (user 30.12.2026: 'Yam: ((laughs))' stood between the two lines of one annotation of
+			# Gra, 1205_003; not to tear an annotation comes before the time of the line): without such a line the row
+			# stands behind the turn.
+			at <- NA_integer_
+			for (one in later) {
+				place <- line_at(fragments$startsec[one], parent)
+				if (!is.null(place) && place$first && place$line >= 2L) {
+					at <- place$line - 1L
+					break
+				}
 			}
+			if (is.na(at) || at >= n_parent) next
 			loose_at[[paste(parent, at)]] <- c(loose_at[[paste(parent, at)]], s2)
 			is_early[s2] <- TRUE
 		}
@@ -6612,7 +6669,21 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 		}
 	}
 
-	for (s in seq_along(segments)) {
+	# gat: a row marked by .third_speaker_behind_partner() stands behind the row that follows it
+	segment_order <- seq_along(segments)
+	if (!isTRUE(embed_overlaps) && !is.null(result$behind_partner) && any(result$behind_partner)) {
+		groups <- which(vapply(segments, function(seg) identical(seg$kind, "group"), logical(1)))
+		g <- 1L
+		while (g < length(groups)) {
+			if (isTRUE(result$behind_partner[segments[[groups[g]]]$main])) {
+				segment_order[match(groups[c(g, g + 1L)], segment_order)] <- groups[c(g + 1L, g)]
+				g <- g + 2L
+			} else {
+				g <- g + 1L
+			}
+		}
+	}
+	for (s in segment_order) {
 		if (is_child[s] || is_early[s]) next
 		seg <- segments[[s]]
 		if (identical(seg$kind, "loose")) {
@@ -7305,12 +7376,17 @@ tokenize_content <- function(text, whole = Inf, first_room = whole, mondada = FA
 # mark hangs on the PREVIOUS word ("hI<U+25CA>ce| fue"). Where the mark itself
 # starts a word - because a space or the line start precedes it - the
 # space behind it is dropped: "| |fue", "<U+25CA>TAC,#" (user rule 2026-08-14).
-.drop_space_after_leading_mark <- function(lines, anchor_chars, prefix_width) {
+.drop_space_after_leading_mark <- function(lines, anchor_chars, prefix_width, width = Inf) {
 	for (k in seq_along(lines)) {
 		graphemes <- helper_text_graphemes_split(lines[k])
 		drop <- integer(0)
 		for (idx in seq_along(graphemes)) {
 			if (!(graphemes[idx] %in% anchor_chars)) next
+			# not behind an opening overlap bracket: a blank there is the fill that brings the closing bracket under the closing
+			# bracket of the partner where the word runs on behind the bracket ('[ S]I.' under 'S[I.]', 203_049; user 30.12.2026:
+			# the opening and the closing brackets of a pair stand in one column each). Not in a line that the fill makes wider
+			# than the print (203_023).
+			if (graphemes[idx] == "[" && length(graphemes) <= width) next
 			if (idx >= length(graphemes) - 1L) next
 			if (!stringr::str_detect(graphemes[idx + 1L], "^ $")) next
 			# the word must really follow, not another space or mark
@@ -8879,6 +8955,7 @@ compute_anchors <- function(ann, i, rendered_cache, pairs, text_body_width,
 			hit <- pos[pos$char == "[" & pos$occurrence == my_pairs$i_occurrence[p], , drop = FALSE]
 			if (nrow(hit) == 0) next
 			target_col <- hit$col[1]
+			target_col <- target_col + .pair_double_shift(ann$content[source_row], my_pairs$i_occurrence[p], ann$content[i], my_pairs$j_occurrence[p])
 			if (isTRUE(ann$wrap[i]) && is.finite(text_body_width) &&
 			    target_col > text_body_width) {
 				warnings[[length(warnings) + 1]] <- list(
@@ -10995,6 +11072,22 @@ compute_bracket_pairs <- function(ann) {
 				add_pair(best_outer[1], best_outer[2], j, u$occ_sequence[1],
 				         outer_time)
 			}
+			# the brackets behind the double one go on in their order, as behind a single one below: '[[h\u00b0]] \u00b0h[\u00b0hh (.)]'
+			# under '[[((claps 0.2))]][((claps 0.6))]' - the second pair was not tied and stood anywhere (207_021; user
+			# 30.12.2026). Within the annotation of the partner only.
+			if (!is.null(best_inner) && length(u$occ_sequence) >= 3L) {
+				info_i <- bracket_info[[best_inner[1]]]
+				last <- best_inner[2]
+				while (last < nrow(info_i) && info_i$fragment_start[last + 1L] == info_i$fragment_start[last] && info_i$fragment_index[last + 1L] == info_i$fragment_index[last] + 1L) last <- last + 1L
+				m <- 1L
+				while ((last + m) <= open_counts[best_inner[1]] && (2L + m) <= length(u$occ_sequence) &&
+				       info_i$fragment_start[last + m] == info_i$fragment_start[last] &&
+				       !j_consumed[[best_inner[1]]][last + m] && is.na(claim_time[[best_inner[1]]][last + m]) &&
+				       !j_consumed[[j]][u$occ_sequence[2L + m]] && is.na(claim_time[[j]][u$occ_sequence[2L + m]])) {
+					add_pair(best_inner[1], last + m, j, u$occ_sequence[2L + m], u$bracket_times[2L + m])
+					m <- m + 1L
+				}
+			}
 		} else {
 			bracket_time_j <- u$bracket_times[1]
 			# a bracket that already is the origin of an overlap is no follower of a later one
@@ -11003,6 +11096,20 @@ compute_bracket_pairs <- function(ann) {
 			                  allow_consumed = FALSE,
 			                  simultaneous_only = FALSE)
 			if (is.null(best)) next
+			# The order of the brackets counts before the time inside an annotation, which is only the place in its text: a
+			# follower that goes on with a double bracket ('[((claps 0.2))][[((claps 0.2))]]') is tied to the single bracket
+			# in front of the double one of its partner ('[((u 0.2 sec))][[((u 0.2))]]'), not to the double one itself - single
+			# under single, double under double (207_021; user 30.12.2026).
+			info_i <- bracket_info[[best[1]]]
+			in_run <- function(info, k) any(info$fragment_start == info$fragment_start[k] & abs(info$fragment_index - info$fragment_index[k]) == 1L)
+			info_j <- bracket_info[[j]]
+			own <- match(u$occ_sequence, info_j$occurrence)
+			if (length(own) >= 3L && !in_run(info_j, own[1]) && in_run(info_j, own[2]) && in_run(info_i, best[2])) {
+				run_first <- if (best[2] > 1L && info_i$fragment_index[best[2] - 1L] == info_i$fragment_index[best[2]] - 1L) best[2] - 1L else best[2]
+				before <- run_first - 1L
+				if (before >= 1L && !in_run(info_i, before) && info_i$fragment_start[before] == info_i$fragment_start[run_first] &&
+				    !j_consumed[[best[1]]][before] && is.na(claim_time[[best[1]]][before])) best <- c(best[1], before)
+			}
 			# A target that has already ended is only taken within the end tolerance.
 			# When another speaker begins a bracket together with this one, the two
 			# overlap each other: this unit stays free as the origin of the later one.
@@ -11114,7 +11221,7 @@ apply_bracket_interna_padding <- function(ann, pairs) {
 		nested_j <- stringr::str_detect(seg_j$content, "^\\[+[^\\[]+\\[")
 		if (nested_i && nested_j) next
 
-		difference <- seg_j$length - seg_i$length
+		difference <- seg_j$length - seg_i$length + .pair_double_shift(ann$content[i], pairs$i_occurrence[p], ann$content[j], pairs$j_occurrence[p])
 		if (difference > 0) {
 			ann$text[i] <- pad_bracket_segment(ann$text[i], seg_i, difference,
 			                                   ann$filler_inside[i])
@@ -11195,6 +11302,151 @@ apply_bracket_lead_padding <- function(ann, pairs, width) {
 		ann$text[row] <- paste0(substr(ann$text[row], 1L, at), strrep(" ", abs(difference)), substr(ann$text[row], at + 1L, nchar(ann$text[row])))
 	}
 	ann
+}
+
+# A line break in front of position `at` would tear a word that runs through brackets: 'en][te|nDES' (206_003).
+.break_tears_word <- function(text, at) {
+	stringr::str_detect(stringr::str_sub(text, 1L, at - 1L), "[\\p{L}\\p{N}:][\\[\\]]*$") &&
+		stringr::str_detect(stringr::str_sub(text, at), "^[\\[\\]]*[\\p{L}\\p{N}]")
+}
+
+# A bracket that has a partner is not broken over the line where a line break in front of it keeps it whole (user
+# 30.12.2026: the opening and the closing brackets of a pair stand in one column each - a bracket that begins on one
+# line and closes on the next has its two sides under different lines of the partner, 207_021
+# '[((unintelligible 0.2 // sec))]'). The row may get one line more for it. Only at a place where no word is torn:
+# behind a closing bracket or a blank. The rows below are measured again after each such break: they stand under the
+# lines of this row.
+.bracket_keep_whole <- function(ann, pairs, measured, measure_all) {
+	if (is.null(pairs) || nrow(pairs) == 0L) return(ann)
+	sides <- unique(rbind(data.frame(row = pairs$i_row, occurrence = pairs$i_occurrence), data.frame(row = pairs$j_row, occurrence = pairs$j_occurrence)))
+	sides <- sides[order(sides$row, sides$occurrence), , drop = FALSE]
+	# the printed lines of the k-th opening bracket and of the bracket that closes it
+	lines_of <- function(lines, k) {
+		opened <- cumsum(stringr::str_count(lines, stringr::fixed("[")))
+		first <- which(opened >= k)[1]
+		if (is.na(first)) return(NULL)
+		in_line <- k - (if (first > 1L) opened[first - 1L] else 0L)
+		at <- stringr::str_locate_all(lines[first], stringr::fixed("["))[[1]][in_line, "start"]
+		rest <- c(stringr::str_sub(lines[first], at + 1L), lines[-seq_len(first)])
+		last <- which(stringr::str_detect(rest, stringr::fixed("]")))[1]
+		if (is.na(last)) return(NULL)
+		c(first, first + last - 1L)
+	}
+	# the pairs whose opening brackets are not in one column
+	offsets <- function(m) {
+		column <- function(row, k) {
+			pos <- m[[row]]$positions
+			if (is.null(pos)) return(NA_integer_)
+			hit <- pos$col[pos$char == "[" & pos$occurrence == k]
+			if (length(hit) == 0L) NA_integer_ else hit[1]
+		}
+		sum(vapply(seq_len(nrow(pairs)), function(p) {
+			up <- column(pairs$i_row[p], pairs$i_occurrence[p])
+			low <- column(pairs$j_row[p], pairs$j_occurrence[p])
+			!is.na(up) && !is.na(low) && up + .pair_double_shift(ann$content[pairs$i_row[p]], pairs$i_occurrence[p], ann$content[pairs$j_row[p]], pairs$j_occurrence[p]) != low
+		}, logical(1)))
+	}
+	for (s in seq_len(nrow(sides))) {
+		row <- sides$row[s]
+		if (is.null(measured[[row]]) || !isTRUE(ann$wrap[row])) next
+		now <- lines_of(measured[[row]]$lines, sides$occurrence[s])
+		if (is.null(now) || now[1] == now[2]) next
+		segment <- extract_bracket_segment(ann$text[row], sides$occurrence[s])
+		if (is.null(segment) || segment$start < 2L) next
+		front <- segment$start
+		while (front > 1L && stringr::str_sub(ann$text[row], front - 1L, front - 1L) == "[") front <- front - 1L
+		if (front < 2L || !(stringr::str_sub(ann$text[row], front - 1L, front - 1L) %in% c("]", " "))) next
+		if (.break_tears_word(ann$text[row], front)) next
+		tried <- ann
+		tried$text[row] <- paste0(stringr::str_sub(ann$text[row], 1L, front - 1L), HARD_BREAK_CHAR, stringr::str_sub(ann$text[row], front))
+		all_again <- measure_all(tried)
+		again <- all_again[[row]]
+		if (is.null(again)) next
+		then <- lines_of(again$lines, sides$occurrence[s])
+		if (is.null(then) || then[1] != then[2] || length(again$lines) > length(measured[[row]]$lines) + 1L) next
+		# ... and no opening bracket leaves the column of its partner for it ('=[<<cresc> nos' under '[<<f> E:H.>=la co]' at the
+		# line start: the latch sign in front needs a column, nccsp06_002)
+		if (offsets(all_again) > offsets(measured)) next
+		ann <- tried
+		measured <- all_again
+	}
+	ann
+}
+
+# A line of a follower that the column of its partner makes wider than the print breaks one word earlier: the row was
+# wrapped before its bracket was moved under the partner ('[[((laughs 0.9))   ]] [((laughs 0.5))]((laughs', 66 wide,
+# 208_005). Tried from the last word start of the row backwards; taken where no line of the row is too wide then.
+.follower_overwide_break <- function(ann, pairs, measured, measure_all, width) {
+	if (is.null(pairs) || nrow(pairs) == 0L || !is.finite(width)) return(ann)
+	too_wide <- function(lines) sum(nchar(lines, type = "width") > width)
+	for (row in unique(pairs$j_row)) {
+		if (is.null(measured[[row]]) || !isTRUE(ann$wrap[row]) || too_wide(measured[[row]]$lines) == 0L) next
+		graphemes <- helper_text_graphemes_split(ann$text[row])
+		n <- length(graphemes)
+		if (n < 3L) next
+		at <- which((graphemes[-n] == " " & graphemes[-1] != " ") | (graphemes[-n] %in% c("]", ")") & graphemes[-1] %in% c("[", "("))) + 1L
+		at <- at[graphemes[at - 1L] != HARD_BREAK_CHAR & stringr::str_detect(graphemes[at], "^[\\p{L}\\p{N}(\\[<]$")]
+		at <- at[!vapply(at, function(p) .break_tears_word(ann$text[row], p), logical(1))]
+		# not inside a bracket: a follower too wide there is the matter of the early break of its partner (1101_005)
+		at <- at[vapply(at, function(p) sum(graphemes[seq_len(p - 1L)] == "[") == sum(graphemes[seq_len(p - 1L)] == "]"), logical(1))]
+		for (p in rev(at)) {
+			tried <- ann
+			tried$text[row] <- paste(append(graphemes, HARD_BREAK_CHAR, after = p - 1L), collapse = "")
+			all_again <- measure_all(tried)
+			again <- all_again[[row]]
+			if (is.null(again) || too_wide(again$lines) > 0L || length(again$lines) > length(measured[[row]]$lines) + 1L) next
+			ann <- tried
+			measured <- all_again
+			break
+		}
+	}
+	ann
+}
+
+# The fill of apply_bracket_interna_padding() once more, on the texts as they stand after the widenings: a bracket
+# widened for a description ('[que te   lo+]') or a translation is longer than its partner again, and the partner
+# closed two columns early (1706_001). A bracket with a line break asked inside is left alone, and a fill that would
+# give the row one more printed line is not made (206_003: 23 blanks broke the partner twice).
+.bracket_fill_again <- function(ann, pairs, measured, measure_row) {
+	if (is.null(pairs) || nrow(pairs) == 0L) return(ann)
+	for (round in seq_len(3L)) {
+		before <- ann$text
+		for (p in seq_len(nrow(pairs))) {
+			i <- pairs$i_row[p]
+			j <- pairs$j_row[p]
+			seg_i <- extract_bracket_segment(ann$text[i], pairs$i_occurrence[p])
+			seg_j <- extract_bracket_segment(ann$text[j], pairs$j_occurrence[p])
+			if (is.null(seg_i) || is.null(seg_j)) next
+			if (stringr::str_detect(seg_i$content, stringr::fixed(HARD_BREAK_CHAR)) || stringr::str_detect(seg_j$content, stringr::fixed(HARD_BREAK_CHAR))) next
+			if (stringr::str_detect(seg_i$content, "^\\[+[^\\[]*\\[") || stringr::str_detect(seg_j$content, "^\\[+[^\\[]*\\[")) next
+			difference <- seg_j$length - seg_i$length + .pair_double_shift(ann$content[i], pairs$i_occurrence[p], ann$content[j], pairs$j_occurrence[p])
+			if (difference == 0L) next
+			row <- if (difference > 0L) i else j
+			tried <- ann
+			tried$text[row] <- pad_bracket_segment(ann$text[row], if (difference > 0L) seg_i else seg_j, abs(difference), ann$filler_inside[row])
+			if (is.null(measured[[row]]) || length(measure_row(tried, row)$lines) > length(measured[[row]]$lines)) next
+			ann <- tried
+		}
+		if (identical(ann$text, before)) break
+	}
+	ann
+}
+
+# Two double brackets '[[' that are partners begin in one column (user 30.12.2026: the opening brackets of a pair
+# stand in one column). The pairs tie the first bracket of the one to the second of the other (the second belongs to
+# the inner overlap), and the follower stood one column to the left: '[[hm a' under '(el) [[efe', nccsp05_005. The
+# columns the second side is off by: +1 where the pair runs from a first to a second bracket, -1 the other way.
+.pair_double_shift <- function(content_i, occurrence_i, content_j, occurrence_j) {
+	side <- function(content, occurrence) {
+		at <- stringr::str_locate_all(content, stringr::fixed("["))[[1]][, "start"]
+		if (is.na(occurrence) || occurrence > length(at)) return(0L)
+		before <- occurrence > 1L && at[occurrence - 1L] == at[occurrence] - 1L
+		behind <- occurrence < length(at) && at[occurrence + 1L] == at[occurrence] + 1L
+		if (behind && !before) 1L else if (before && !behind) 2L else 0L
+	}
+	side_i <- side(content_i, occurrence_i)
+	side_j <- side(content_j, occurrence_j)
+	if (side_i == 1L && side_j == 2L) 1L else if (side_i == 2L && side_j == 1L) -1L else 0L
 }
 
 extract_bracket_segment <- function(text, occurrence) {
@@ -15955,6 +16207,29 @@ helper_layout_bracket_pairs <- function(t,
 	list(ann = frame$ann, pairs = compute_bracket_pairs(frame$ann))
 }
 
+# Two typed marks side by side ('HOM||'), where one tier has a seam (an action ends, the next begins) and an action
+# of another tier begins at the same time: the end and the start of the one tier share the first mark, the other
+# tier has the second (two typed marks: each tier its own; user 30.12.2026, 208_001 at 298.153). Matched row by
+# row, the start at the seam took the second mark, and the other tier was given that mark too. For the validation.
+.matches_seam_one_mark <- function(matches, ann) {
+	if (nrow(matches) < 3L) return(matches)
+	keys <- paste(matches$main_row, matches$char, matches$main_occurrence)
+	tier <- as.character(ann$tierName[matches$layer_row])
+	for (b in seq_len(nrow(matches))) {
+		if (matches$layer_occurrence[b] != 1L || matches$main_occurrence[b] < 2L || identical(ann$align_mode[matches$layer_row[b]], "point")) next
+		if (!any(keys == keys[b] & tier != tier[b])) next
+		before <- paste(matches$main_row[b], matches$char[b], matches$main_occurrence[b] - 1L)
+		closing <- which(keys == before & tier == tier[b] & matches$layer_row != matches$layer_row[b] &
+			abs(ann$endsec[matches$layer_row] - ann$startsec[matches$layer_row[b]]) <= .MARK_SEAM)
+		if (length(closing) != 1L || any(keys == before & tier != tier[b])) next
+		at <- which(helper_text_graphemes_split(ann$content[matches$main_row[b]]) == matches$char[b])
+		if (length(at) < matches$main_occurrence[b] || at[matches$main_occurrence[b]] != at[matches$main_occurrence[b] - 1L] + 1L) next
+		matches$main_occurrence[b] <- matches$main_occurrence[b] - 1L
+		keys[b] <- before
+	}
+	matches
+}
+
 # A layer mark left without a verbal mark stands at the same moment as a mark of the same character that has one
 # (two actions that meet, of one tier or of two): the two are one boundary and share the verbal mark. The matching
 # gives a mark to the one it meets first and may take it for another pair later (211_008: the beginning of
@@ -16059,10 +16334,13 @@ helper_layout_symbol_matches <- function(t,
 	ann_out <- attr(matches, "ann_updated")
 	if (is.null(ann_out)) ann_out <- frame$ann
 	matches <- .matches_share_moment(matches, ann_out)
+	matches <- .matches_seam_one_mark(matches, ann_out)
 	# one verbal mark may stand for several layer marks: two actions of one tier that meet there, or actions of two tiers
-	# that begin or end together (user 16.12.2026). `shared` names every row whose verbal mark another row has too.
+	# that begin or end together (user 16.12.2026). `shared` names the rows whose verbal mark a row of ANOTHER tier has
+	# too; the seam inside one tier (its end and its next start at one mark) is not shared (user 30.12.2026).
 	verbal_mark <- paste(matches$main_row, matches$char, matches$main_occurrence)
-	matches$shared <- verbal_mark %in% verbal_mark[duplicated(verbal_mark)]
+	layer_tier <- as.character(ann_out$tierName[matches$layer_row])
+	matches$shared <- vapply(seq_len(nrow(matches)), function(k) any(verbal_mark == verbal_mark[k] & layer_tier != layer_tier[k]), logical(1))
 	list(ann = ann_out, matches = matches)
 }
 
