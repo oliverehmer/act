@@ -6026,6 +6026,75 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 	early_before <- list()
 	is_early <- logical(length(segments))
 	top <- which(!is_child & vapply(segments, function(seg) identical(seg$kind, "group"), logical(1)))
+	# A single line of another speaker without a partner bracket that begins inside a turn of several printed lines
+	# stands at the first line break of the turn after its beginning (user 30.12.2026; nccsp08_018: '((risa)) ((risa))'
+	# of 2598 s stood 20 s late, between a bracket and its partner). `loose_at`: the rows to set behind line k of a row.
+	# A row of several lines or with followers is no single line and keeps its place behind the turn. The times known
+	# inside a turn are the beginnings of its annotations: the line stands behind the printed line in which the first
+	# annotation begins that begins with it or later; inside a single annotation no time is known, and an annotation
+	# is not torn around another speaker on a guess.
+	line_at <- function(time, row) {
+		cache <- vector("list", nrow(result))
+		cache[[row]] <- list(lines = result$rendered_lines[[row]])
+		place <- tryCatch(.main_place_at_time(result, cache, time, row), error = function(e) NULL)
+		if (is.null(place) || !isTRUE(place$row == row)) return(NULL)
+		graphemes <- helper_text_graphemes_split(result$rendered_lines[[row]][place$line])
+		talk <- which(seq_along(graphemes) > nchar(result$prefix_cont[row]) & stringr::str_detect(graphemes, "^[\\p{L}\\p{N}]$"))
+		list(line = as.integer(place$line), first = length(talk) > 0L && isTRUE(place$col <= talk[1]))
+	}
+	loose_at <- list()
+	if (isTRUE(embed_overlaps)) for (s in top) {
+		parent <- segments[[s]]$main
+		n_parent <- length(result$rendered_lines[[parent]])
+		if (n_parent < 2L || !isTRUE(result$show[parent])) next
+		fragments <- .row_fragments(result, parent)
+		if (!is.data.frame(fragments) || nrow(fragments) < 2L) next
+		for (s2 in top[top > s]) {
+			row <- segments[[s2]]$main
+			if (is_early[s2] || length(seg_children[[as.character(row)]]) > 0L || !isTRUE(result$show[row])) next
+			if (identical(as.character(result$tierName[row]), as.character(result$tierName[parent])) || isTRUE(result$pause_only[row])) next
+			if (length(result$rendered_lines[[row]]) != 1L) next
+			if (result$startsec[row] < result$startsec[parent] - 0.001 || result$startsec[row] >= result$endsec[parent] - 0.001) next
+			later <- which(fragments$startsec >= result$startsec[row] - 0.001)
+			if (length(later) == 0L) next
+			# (an annotation without a letter, a pause, has no place of its own: the next one)
+			place <- NULL
+			while (length(later) > 0L && is.null(place <- line_at(fragments$startsec[later[1]], parent))) later <- later[-1]
+			if (is.null(place)) next
+			# in front of the line that this annotation begins; else behind the line it begins in - where the next line
+			# begins the next annotation, or where the row would stand two line breaks late or more (an annotation is torn
+			# around another speaker only then)
+			at <- if (place$first && place$line >= 2L) place$line - 1L else place$line
+			if (at >= n_parent) next
+			if (!(place$first && place$line >= 2L) && n_parent - at < 2L) {
+				next_one <- if (length(later) > 1L) line_at(fragments$startsec[later[2]], parent) else NULL
+				if (is.null(next_one) || !(next_one$first && next_one$line == at + 1L)) next
+			}
+			loose_at[[paste(parent, at)]] <- c(loose_at[[paste(parent, at)]], s2)
+			is_early[s2] <- TRUE
+		}
+	}
+	emit_loose <- function(main_row, k, before, kids) {
+		key <- paste(main_row, k)
+		for (s2 in loose_at[[key]]) {
+			# never between a bracket and its partner: behind the followers of the line; in front of the line where
+			# their chain holds later talk of its own tier
+			chains <- unlist(lapply(kids, function(kid) c(kid, chain_of(kid))))
+			late <- length(later_of_tier(chains, segments[[s2]]$main)) > 0L
+			if (late != before) next
+			loose_at[[key]] <<- setdiff(loose_at[[key]], s2)
+			emit_group(segments[[s2]]$main, segments[[s2]]$rows, segments[[s2]]$main)
+		}
+	}
+	# The rest of a row whose follower brings a later row of the row's own tier: the rest is earlier than that row and
+	# stood behind the whole follower, the later row behind the rest - away from its partner bracket (208_005 l.322-324).
+	# One line of rest is set inside the follower, in front of the line with the bracket of the later row: the lines
+	# stand in the order of their time and the later row under its partner. `inject`: by follower, what to set in front
+	# of which of its lines; `skip_lines`: the lines of a row set that way.
+	inject <- list()
+	# (the row whose rest is being set inside its follower: this one call prints the line the row itself skips)
+	injecting <- 0L
+	skip_lines <- list()
 	for (s in top) {
 		chain <- chain_of(segments[[s]]$main)
 		if (length(chain) == 0L) next
@@ -6400,6 +6469,17 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 		main_talk <- .main_lines_have_talk(main_lines,
 			nchar(result$prefix_cont[main_row]), mm_chars)
 		for (k in if (is.null(only)) seq_len(n_main) else only) {
+			if (!identical(injecting, main_row) && k %in% skip_lines[[as.character(main_row)]]) next
+			inside <- inject[[as.character(main_row)]]
+			if (!is.null(inside) && k == inside$line) {
+				inject[[as.character(main_row)]] <<- NULL
+				was <- injecting
+				injecting <<- inside$row
+				emit_group(inside$row, inside$rows, inside$group, only = inside$only)
+				injecting <<- was
+			}
+			kids_here <- vapply(segments[child_segs[vapply(child_line, function(lines) any(lines == k), logical(1))]], function(seg) seg$main, integer(1))
+			if (is.null(only)) emit_loose(main_row, k, before = TRUE, kids = kids_here)
 			# lines of the parent stand between this line and the one before it:
 			# it names its speaker again
 			if (!is.null(only) && k == only[1] && k > 1L) {
@@ -6431,8 +6511,35 @@ interleave_layer_lines <- function(result, max_span_blocks = Inf,
 					next
 				}
 				emit_early(child$main, now)
-				emit_group(child$main, child$rows, out_group, only = now, hold = if (!is.null(hold)) hold else if (k < (if (is.null(only)) n_main else max(only))) as.character(result$tierName[main_row]) else NULL)
+				hold_child <- if (!is.null(hold)) hold else if (k < (if (is.null(only)) n_main else max(only))) as.character(result$tierName[main_row]) else NULL
+				if (is.null(hold) && (is.null(only) || max(only) == n_main) && !identical(injecting, main_row) && !is.null(hold_child) && k == n_main - 1L &&
+				    all(child_line[[c_idx]] == k) && !any(unlist(child_line) > k)) {
+					later <- later_of_tier(chain_of(child$main), main_row)
+					first <- if (length(later) > 0L) later[which.min(result$startsec[later])] else NA_integer_
+					if (!is.na(first) && isTRUE(child_parent[[as.character(first)]] == child$main)) {
+						found <- extract_anchor_positions(result$rendered_lines[[child$main]], "[")
+						hit <- found[found$char == "[" & found$occurrence == child_occurrence[[as.character(first)]], , drop = FALSE]
+						if (nrow(hit) > 0L && hit$line[1] >= 2L) {
+							inject[[as.character(child$main)]] <<- list(line = hit$line[1], row = main_row, rows = group_rows, group = out_group, only = n_main)
+							skip_lines[[as.character(main_row)]] <<- n_main
+							# (a later row of several lines under a line inside the follower would tear the follower: it waits for its end,
+							# 'ser YO.> ...' stood four lines behind its row, nccsp06_002 l.45-51)
+							if (length(result$rendered_lines[[first]]) <= 1L || hit$line[1] == length(result$rendered_lines[[child$main]])) hold_child <- NULL
+						}
+					}
+				}
+				emit_group(child$main, child$rows, out_group, only = now, hold = hold_child)
 			}
+			if (is.null(only)) emit_loose(main_row, k, before = FALSE, kids = kids_here)
+		}
+		# (a rest that found no line of the follower to stand in front of is not lost)
+		if (!identical(injecting, main_row)) for (key in names(inject)) if (isTRUE(inject[[key]]$row == main_row)) {
+			inside <- inject[[key]]
+			inject[[key]] <<- NULL
+			was <- injecting
+			injecting <<- inside$row
+			emit_group(inside$row, inside$rows, inside$group, only = inside$only)
+			injecting <<- was
 		}
 		if (is.null(hold) && length(held) > 0L) {
 			later <- held
@@ -10552,6 +10659,17 @@ detect_phase_fill <- function(stretch_before, default_filler) {
 # turned where the lower row begins with a bracket and all its brackets up to this one follow a row above: the lower
 # row then follows, as a row that begins with a bracket does everywhere else. Left as it is where the upper bracket
 # opens its row, or the two rows are interlocked (both stand at the margin).
+# (the most graphemes between two brackets of a row that are taken to stand on one printed line)
+.PAIR_TURN_NEAR <- 20L
+# The utterances of a joined row up to its last bracket paired from below all begin with a bracket, and the last of
+# them ends in a latch: what follows begins a new line, so no utterance without a bracket shares a line with them and
+# no room of a translation is found on provisional columns ('[SI:;]' '[SI;]=' | 'si PEro:;=', 203_049 l.25).
+.pair_below_closed <- function(contents, occurrences) {
+	if (length(occurrences) == 0L) return(FALSE)
+	upto <- which(cumsum(stringr::str_count(contents, stringr::fixed("["))) >= max(occurrences))[1]
+	if (is.na(upto)) return(FALSE)
+	all(stringr::str_detect(contents[seq_len(upto)], "^\\s*\\[")) && stringr::str_detect(contents[upto], "=\\s*$")
+}
 .pairs_from_below_turned <- function(ann, pairs, ref_main) {
 	if (nrow(pairs) == 0L) return(pairs)
 	starts <- function(row) isTRUE(stringr::str_detect(ann$content[row], "^\\s*\\["))
@@ -10562,13 +10680,23 @@ detect_phase_fill <- function(stretch_before, default_filler) {
 		if (pairs$j_occurrence[q] == 1L && starts(up)) next
 		# (interlocked rows: the lower row follows the upper one with an earlier bracket, their lines alternate and both
 		# brackets stand at the margin - turned, only the order of two lines changed, layout case BOL l.36-38)
-		if (any(pairs$j_row == low & pairs$i_row == up & pairs$j_occurrence < pairs$i_occurrence[q])) next
+		earlier <- which(pairs$j_row == low & pairs$i_row == up & pairs$j_occurrence < pairs$i_occurrence[q])
+		if (length(earlier) > 0L) {
+			# (not where the two brackets stand close together in both rows: each pair of brackets is on one printed line, the
+			# lower row stands below both and nothing alternates - '=pas[o por aCA,]   [YA;]' above '[SI:;      ] [SI;]=', 203_049)
+			near <- function(row, from, to) {
+				open <- which(helper_text_graphemes_split(as.character(ann$content[row])) == "[")
+				from < to && to <= length(open) && open[to] - open[from] <= .PAIR_TURN_NEAR
+			}
+			last <- earlier[which.max(pairs$j_occurrence[earlier])]
+			if (!(near(up, pairs$i_occurrence[last], pairs$j_occurrence[q]) && near(low, pairs$j_occurrence[last], pairs$i_occurrence[q]))) next
+		}
 		# (not a row joined of several utterances that carries a joined plain row, a translation, where an utterance stands
 		# without a bracket of its own: its room is found on provisional columns - as a follower the row kept 25 blanks
 		# inside a line, nccsp25_001 l.17)
 		if (is.data.frame(ann$fragments[[low]]) && nrow(ann$fragments[[low]]) >= 2L &&
 		    !all(stringr::str_detect(ann$fragments[[low]]$content, "^\\s*\\["), na.rm = TRUE) &&
-		    any(ref_main %in% low & !ann$is_main & ann$join %in% TRUE)) next
+		    any(ref_main %in% low & !ann$is_main & ann$join %in% TRUE) && !.pair_below_closed(ann$fragments[[low]]$content, pairs$i_occurrence[pairs$i_row == low & pairs$j_row < low])) next
 		# (only a pair of two: with a third speaker in the overlap the upper row was torn inside its bracket, 1101_005)
 		if (sum((pairs$i_row == low & pairs$i_occurrence == pairs$i_occurrence[q]) | (pairs$j_row == low & pairs$j_occurrence == pairs$i_occurrence[q])) > 1L ||
 		    sum((pairs$i_row == up & pairs$i_occurrence == pairs$j_occurrence[q]) | (pairs$j_row == up & pairs$j_occurrence == pairs$j_occurrence[q])) > 1L) next
