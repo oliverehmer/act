@@ -317,6 +317,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	if (verbal_align) pairs <- rbind(pairs, .comment_bracket_pairs(ann, pairs))
 	if (verbal_align) pairs <- .pairs_from_below_turned(ann, pairs, resolve_reference_main(ann))
 	if (verbal_align && identical(layout_mode, "gat")) ann <- .third_speaker_behind_partner(ann, pairs)
+	closing <- if (verbal_align) .closing_pairs(ann, pairs) else .closing_pairs_none()
 	ann$room_waits <- seq_len(nrow(ann)) %in% attr(pairs, "room_waits")
 	attr(pairs, "room_waits") <- NULL
 
@@ -332,7 +333,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	mm_matches <- .overlap_open_to_turn(ann, mm_matches)
 	ann$lead_first <- .leads_transcript(ann)
 	list(ann = ann, mm_anchor_chars = mm_anchor_chars, point_chars = point_chars, main_fragment_starts = main_fragment_starts,
-	     pairs = pairs, ref_main = ref_main, rect_forced = rect_forced, rect_off_start = rect_off_start, mm_matches = mm_matches)
+	     pairs = pairs, ref_main = ref_main, rect_forced = rect_forced, rect_off_start = rect_off_start, mm_matches = mm_matches, closing = closing)
 }
 .render_pass <- function(ann, text_body_width, arrow_mode = "stem",
                                    verbal_align = TRUE, layout_mode = "gat",
@@ -355,6 +356,9 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	pairs <- pass_head$pairs
 	.PASS$pairs <- pairs
 	on.exit(.PASS$pairs <- NULL, add = TRUE)
+	closing <- if (is.null(pass_head$closing)) .closing_pairs_none() else pass_head$closing
+	.PASS$closing <- closing
+	on.exit(.PASS$closing <- NULL, add = TRUE)
 	ref_main <- pass_head$ref_main
 	rect_forced <- pass_head$rect_forced
 	rect_off_start <- pass_head$rect_off_start
@@ -696,6 +700,11 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		measured <- measure_all(ann)
 		ann <- .bracket_fill_again(ann, pairs, measured, measure_row)
 	}
+	# ... and a closing bracket whose opening one was not typed stands under the closing bracket of its partner
+	if (verbal_align && nrow(closing) > 0L) {
+		measure_all <- function(tried) .render_main_positions(tried, pairs, text_body_width, ref_main, mm_matches, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
+		ann <- .closing_fill(ann, closing, measure_all(ann), measure_all, text_body_width)
+	}
 	# The early break is asked once more on the layout that stays (above), after the rounds that undo folds: a mark
 	# folded from two typed ones that such a break brought to the start of a line stood once, and the description
 	# that ends there ran on with an arrow (208_032 'aHI+? (-)' / '+cuando abren'). Asked again on this layout.
@@ -910,37 +919,47 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 			if (!isTRUE(ann$is_main[i])) {
 				anchors_i$line_start <- .anchors_line_start(anchors_i, rendered_cache, ann)
 			}
-			for (latch_try in c(TRUE, FALSE)) {
-				result <- render_annotation_tokens(
-					text          = ann$text[i],
-					anchors       = anchors_i,
-					width         = width_i,
-					prefix_first  = ann$prefix_first[i],
-					prefix_cont   = prefix_cont_i,
-					arrow_mode    = arrow_mode,
-					pair_mode     = identical(ann$align_mode[i], "bracket"),
-					lead_allowed  = lead_allowed,
-					lead_force    = lead_force && lead_allowed,
-					min_description = min_description,
-					latch_reserve = latch_try && isTRUE(ann$is_main[i]),
-					rect_directives = if (is.null(ann$rect_directives)) NULL else ann$rect_directives[[i]]
-				, mondada = mondada)
-				if (!latch_try || !isTRUE(ann$is_main[i]) ||
-				    !.latch_reserve_harms(result$lines, nchar(prefix_cont_i), all_anchor_chars)) break
+			set <- function(start_col = NULL) {
+				for (latch_try in c(TRUE, FALSE)) {
+					result <- render_annotation_tokens(
+						text          = ann$text[i],
+						anchors       = anchors_i,
+						width         = width_i,
+						prefix_first  = ann$prefix_first[i],
+						prefix_cont   = prefix_cont_i,
+						arrow_mode    = arrow_mode,
+						pair_mode     = identical(ann$align_mode[i], "bracket"),
+						lead_allowed  = lead_allowed,
+						lead_force    = lead_force && lead_allowed,
+						min_description = min_description,
+						latch_reserve = latch_try && isTRUE(ann$is_main[i]),
+						rect_directives = if (is.null(ann$rect_directives)) NULL else ann$rect_directives[[i]]
+					, mondada = mondada, start_col = start_col)
+					if (!latch_try || !isTRUE(ann$is_main[i]) ||
+					    !.latch_reserve_harms(result$lines, nchar(prefix_cont_i), all_anchor_chars)) break
+				}
+				if (isTRUE(ann$is_main[i])) {
+					result$lines <- .latch_reserve_resolve(result$lines, nchar(ann$prefix_cont[i]))
+					result$lines <- .collapse_latch_in_lines(result$lines,
+					                                         all_anchor_chars)
+					result$lines <- .keep_marks_on_words(
+						result$lines, setdiff(all_anchor_chars, "["),
+						nchar(ann$prefix_cont[i]),
+						if (is.null(ann$hanging_marks)) NULL else ann$hanging_marks[[i]])
+					result$lines <- .drop_space_after_leading_mark(
+						result$lines, all_anchor_chars, nchar(ann$prefix_cont[i]), width = width_i)
+					result$lines <- .duplicate_latch_at_break(
+						result$lines, nchar(ann$prefix_cont[i]), width_i)
+				}
+				result
 			}
-		}
-		if (isTRUE(ann$is_main[i])) {
-			result$lines <- .latch_reserve_resolve(result$lines, nchar(ann$prefix_cont[i]))
-			result$lines <- .collapse_latch_in_lines(result$lines,
-			                                         all_anchor_chars)
-			result$lines <- .keep_marks_on_words(
-				result$lines, setdiff(all_anchor_chars, "["),
-				nchar(ann$prefix_cont[i]),
-				if (is.null(ann$hanging_marks)) NULL else ann$hanging_marks[[i]])
-			result$lines <- .drop_space_after_leading_mark(
-				result$lines, all_anchor_chars, nchar(ann$prefix_cont[i]), width = width_i)
-			result$lines <- .duplicate_latch_at_break(
-				result$lines, nchar(ann$prefix_cont[i]), width_i)
+			result <- set()
+			# (as in .render_main_row_work(): the row with a closing bracket alone begins further right)
+			shift <- if (isTRUE(ann$is_main[i])) .closing_shift(ann, i, rendered_cache, result$lines) else NA_integer_
+			if (!is.na(shift) && shift > 0L) {
+				tried <- set(nchar(ann$prefix_first[i]) + 1L + shift)
+				if (identical(.closing_shift(ann, i, rendered_cache, tried$lines, given = shift), 0L) && length(tried$lines) <= length(result$lines) + 1L && !any(nchar(tried$lines, type = "width") > width_i)) result <- tried
+			}
 		}
 		result$lines <- gsub(KEEP_TOGETHER_CHAR, " ", result$lines,
 		                     fixed = TRUE)
@@ -1241,6 +1260,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 		report_final$note[on_target & report_final$note == "not_at_target"] <- ""
 		attr(ann, "anchor_report") <- report_final
 	}
+	# (the room a row made for a closing bracket below is a value of the pass, no column of the result)
+	ann$close_lead <- NULL
 	attr(ann, "render_warnings") <- warning_list
 	attr(ann, "bracket_pairs") <- pairs
 	attr(ann, "mm_matches") <- mm_matches
@@ -1326,6 +1347,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 #   pair     a bracket and its partner
 #   match    a layer mark and the verbal mark it stands under
 #   parent   a row and the verbal row it belongs to (translation, gloss, layer)
+#   closing  a closing bracket without an opening one and the closing bracket it stands under (.closing_pairs())
 #   follows  a verbal row that begins with '[' and the row of its tier that ends where it begins
 #            (apply_speaker_continuation() reads the printed line of that row)
 #   time     a layer mark without a partner and the verbal rows at its time; a picture mark also the verbal row that
@@ -1337,7 +1359,8 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	edges <- list(
 		data.frame(from = head$pairs$i_row, to = head$pairs$j_row, kind = rep("pair", nrow(head$pairs))),
 		data.frame(from = head$mm_matches$layer_row, to = head$mm_matches$main_row, kind = rep("match", nrow(head$mm_matches))),
-		data.frame(from = which(!is.na(ref)), to = ref[!is.na(ref)], kind = rep("parent", sum(!is.na(ref)))))
+		data.frame(from = which(!is.na(ref)), to = ref[!is.na(ref)], kind = rep("parent", sum(!is.na(ref)))),
+		if (is.null(head$closing)) NULL else data.frame(from = head$closing$low_row, to = head$closing$up_row, kind = rep("closing", nrow(head$closing))))
 	add <- function(from, to, kind) {
 		if (length(to) > 0L) edges[[length(edges) + 1L]] <<- data.frame(from = rep(from, length(to)), to = to, kind = rep(kind, length(to)))
 	}
@@ -1471,7 +1494,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	starts <- sort(starts[!is.na(starts) & starts >= span[1] - 0.1 & starts <= span[2] + 0.1])
 	whole <- part$whole
 	before <- vapply(whole$mark_first, function(row) sum(part$rows < row), integer(1))
-	digest::digest(list(a, numbers, slice$pairs, slice$mm_matches, slice$ref_main, slice$rect_forced, slice$rect_off_start,
+	digest::digest(list(a, numbers, slice$pairs, slice$closing, slice$mm_matches, slice$ref_main, slice$rect_forced, slice$rect_off_start,
 		slice$mm_anchor_chars, slice$point_chars, starts, match(whole$first_main, part$rows), whole$marks,
 		names(whole$mark_first), unname(before), arguments), algo = "md5")
 }
@@ -1510,6 +1533,11 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	pairs$j_row <- local[pairs$j_row]
 	matches$layer_row <- local[matches$layer_row]
 	matches$main_row <- local[matches$main_row]
+	closing <- if (is.null(head$closing)) .closing_pairs_none() else head$closing[head$closing$low_row %in% rows | head$closing$up_row %in% rows, , drop = FALSE]
+	closing$low_row <- local[closing$low_row]
+	closing$up_row <- local[closing$up_row]
+	if (anyNA(closing$low_row) || anyNA(closing$up_row)) stop("a pair of closing brackets leaves its part")
+	rownames(closing) <- NULL
 	if (anyNA(pairs$i_row) || anyNA(pairs$j_row) || anyNA(matches$layer_row) || anyNA(matches$main_row)) {
 		stop("a bracket pair or a mark match leaves its part")
 	}
@@ -1520,7 +1548,7 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	list(ann = a, mm_anchor_chars = head$mm_anchor_chars, point_chars = head$point_chars,
 		main_fragment_starts = head$main_fragment_starts, pairs = pairs, ref_main = local[head$ref_main[rows]],
 		rect_forced = .pass_part_keys(head$rect_forced, rows), rect_off_start = .pass_part_keys(head$rect_off_start, rows),
-		mm_matches = matches)
+		mm_matches = matches, closing = closing)
 }
 
 # The head of a pass inside a part: the cut head; the rectangles taken off come from the run, as in the whole print.
@@ -1875,7 +1903,9 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	if (length(cache) >= i) cache[seq.int(i, length(cache))] <- list(NULL)
 	partners <- pairs[pairs$j_row %in% i, , drop = FALSE]
 	if (is.null(fixed)) fixed <- .row_memo_fixed(ann, text_body_width, main_fragment_starts, arrow_mode, all_anchor_chars, mondada = mondada)
-	key <- paste0("row", digest::digest(list(lapply(ann, function(column) column[i]), partners, cache[partners$i_row],
+	closing <- .PASS$closing
+	closing <- if (is.null(closing)) NULL else closing[closing$low_row %in% i, , drop = FALSE]
+	key <- paste0("row", digest::digest(list(lapply(ann, function(column) column[i]), partners, cache[partners$i_row], closing, cache[closing$up_row],
 		mm_matches[mm_matches$main_row %in% i, , drop = FALSE], fixed), algo = "md5"))
 	kept <- .LAYOUT_ROW_MEMO[[key]]
 	if (!is.null(kept)) return(kept)
@@ -1899,27 +1929,37 @@ align_and_render <- function(ann, text_body_width, arrow_mode = "stem",
 	# the measured row wraps as the printed one: without the column of the second
 	# latch sign the room step set a translation by lines that never print
 	# (310_023 line 73, 'to the back' in three rows)
-	for (latch_try in c(TRUE, FALSE)) {
-		result <- render_annotation_tokens(
-			text         = ann$text[i],
-			anchors      = anchor_info$anchors,
-			width        = width_i,
-			prefix_first = ann$prefix_first[i],
-			prefix_cont  = ann$prefix_cont[i],
-			arrow_mode   = arrow_mode,
-			pair_mode    = identical(ann$align_mode[i], "bracket"),
-			latch_reserve = latch_try, mondada = mondada)
-		if (!latch_try || !.latch_reserve_harms(result$lines, nchar(ann$prefix_cont[i]), all_anchor_chars)) break
+	set <- function(start_col = NULL) {
+		for (latch_try in c(TRUE, FALSE)) {
+			result <- render_annotation_tokens(
+				text         = ann$text[i],
+				anchors      = anchor_info$anchors,
+				width        = width_i,
+				prefix_first = ann$prefix_first[i],
+				prefix_cont  = ann$prefix_cont[i],
+				arrow_mode   = arrow_mode,
+				pair_mode    = identical(ann$align_mode[i], "bracket"),
+				latch_reserve = latch_try, mondada = mondada, start_col = start_col)
+			if (!latch_try || !.latch_reserve_harms(result$lines, nchar(ann$prefix_cont[i]), all_anchor_chars)) break
+		}
+		result$lines <- .latch_reserve_resolve(result$lines, nchar(ann$prefix_cont[i]))
+		result$lines <- .collapse_latch_in_lines(result$lines, all_anchor_chars)
+		result$lines <- .keep_marks_on_words(result$lines,
+			setdiff(all_anchor_chars, "["), nchar(ann$prefix_cont[i]),
+			if (is.null(ann$hanging_marks)) NULL else ann$hanging_marks[[i]])
+		result$lines <- .drop_space_after_leading_mark(result$lines,
+			all_anchor_chars, nchar(ann$prefix_cont[i]), width = width_i)
+		result$lines <- gsub(KEEP_TOGETHER_CHAR, " ", result$lines,
+		                     fixed = TRUE)
+		result
 	}
-	result$lines <- .latch_reserve_resolve(result$lines, nchar(ann$prefix_cont[i]))
-	result$lines <- .collapse_latch_in_lines(result$lines, all_anchor_chars)
-	result$lines <- .keep_marks_on_words(result$lines,
-		setdiff(all_anchor_chars, "["), nchar(ann$prefix_cont[i]),
-		if (is.null(ann$hanging_marks)) NULL else ann$hanging_marks[[i]])
-	result$lines <- .drop_space_after_leading_mark(result$lines,
-		all_anchor_chars, nchar(ann$prefix_cont[i]), width = width_i)
-	result$lines <- gsub(KEEP_TOGETHER_CHAR, " ", result$lines,
-	                     fixed = TRUE)
+	result <- set()
+	# a closing bracket without an opening one goes under its partner: the row begins further right (.closing_pairs())
+	shift <- .closing_shift(ann, i, cache, result$lines)
+	if (!is.na(shift) && shift > 0L) {
+		tried <- set(nchar(ann$prefix_first[i]) + 1L + shift)
+		if (identical(.closing_shift(ann, i, cache, tried$lines, given = shift), 0L) && length(tried$lines) <= length(result$lines) + 1L && !any(nchar(tried$lines, type = "width") > width_i)) result <- tried
+	}
 	list(lines     = result$lines,
 	     positions = extract_anchor_positions(result$lines, all_anchor_chars))
 }
@@ -7626,7 +7666,7 @@ render_annotation_tokens <- function(text, anchors, width, prefix_first,
 		numeric(0)
 	}
 	tokens <- tokenize_content(text, whole = width - nchar(prefix_cont),
-	                           first_room = if (length(bracket_at) > 0) width - bracket_at[1] + 2L else width - nchar(prefix_cont), mondada = mondada, lead_latch_whole = lead_latch_whole)
+	                           first_room = if (length(bracket_at) > 0) width - bracket_at[1] + 2L else if (!is.null(start_col)) width - start_col + 1L else width - nchar(prefix_cont), mondada = mondada, lead_latch_whole = lead_latch_whole)
 	prefix_first_g <- helper_text_graphemes_split(prefix_first)
 	if (!is.null(start_col) && start_col > length(prefix_first_g) + 1L) {
 		prefix_first_g <- c(prefix_first_g,
@@ -11399,6 +11439,276 @@ apply_bracket_lead_padding <- function(ann, pairs, width) {
 			measured <- all_again
 			break
 		}
+	}
+	ann
+}
+
+# ===== CLOSING BRACKETS WITHOUT A PARTNER FOR THE OPENING ONE =====
+# The closing brackets of a pair stand in one column also where an opening bracket was not typed (user 30.12.2026).
+# The engine pairs opening brackets only, and the fill makes the two brackets of a pair equally long; a closing bracket
+# whose opening one is missing ('no poDES pivotea][r.]' under '[yo tengo que llegar aCA:-]', 310_023) had no partner and
+# stood anywhere. Such a bracket is paired by the times with a closing bracket of another speaker, and the row further
+# down begins at the column that puts the two under each other. Nothing is added to the text: no bracket is printed
+# that was not typed.
+
+# The brackets of a verbal row: kind, running number per kind, time read from the place in the annotation, for a
+# closing bracket the time its stretch begins (the bracket before it in the annotation, else the annotation) and the
+# number of the opening bracket it closes (NA: none is open, the opening bracket was not typed).
+.row_brackets <- function(ann, r) {
+	content <- ann$content[r]
+	if (is.na(content)) return(NULL)
+	chars <- strsplit(content, "", fixed = TRUE)[[1]]
+	at <- which(chars %in% c("[", "]"))
+	if (length(at) == 0L) return(NULL)
+	n <- length(chars)
+	first <- rep(1L, n)
+	last <- rep(n, n)
+	from <- rep(ann$startsec[r], n)
+	to <- rep(ann$endsec[r], n)
+	fragments <- if (is.null(ann$fragments)) NULL else ann$fragments[[r]]
+	if (is.data.frame(fragments) && nrow(fragments) > 1L) {
+		offset <- 0L
+		for (f in seq_len(nrow(fragments))) {
+			part <- stringr::str_trim(fragments$content[f])
+			hit <- if (is.na(part) || !nzchar(part)) NA_integer_ else stringr::str_locate(stringr::str_sub(content, offset + 1L), stringr::fixed(part))[1, "start"]
+			# a part not found in the row: the times of the whole row serve
+			if (is.na(hit)) {
+				first[] <- 1L; last[] <- n; from[] <- ann$startsec[r]; to[] <- ann$endsec[r]
+				break
+			}
+			span <- seq.int(offset + hit, offset + hit + nchar(part) - 1L)
+			first[span] <- span[1]
+			last[span] <- span[length(span)]
+			from[span] <- fragments$startsec[f]
+			to[span] <- fragments$endsec[f]
+			offset <- span[length(span)]
+		}
+	}
+	time <- from[at] + (at - first[at]) / pmax(last[at] - first[at], 1L) * pmax(to[at] - from[at], 0)
+	kind <- chars[at]
+	k <- integer(length(at))
+	k[kind == "["] <- seq_len(sum(kind == "["))
+	k[kind == "]"] <- seq_len(sum(kind == "]"))
+	opens <- rep(NA_integer_, length(at))
+	begins <- rep(NA_real_, length(at))
+	stack <- integer(0)
+	for (b in seq_along(at)) {
+		if (kind[b] == "[") {
+			stack <- c(stack, b)
+			next
+		}
+		before <- b > 1L && first[at[b - 1L]] == first[at[b]]
+		begins[b] <- if (before) time[b - 1L] else from[at[b]]
+		if (length(stack) > 0L) {
+			opens[b] <- k[stack[length(stack)]]
+			begins[b] <- time[stack[length(stack)]]
+			stack <- stack[-length(stack)]
+		}
+	}
+	data.frame(char = kind, k = k, time = time, begins = begins, opens = opens)
+}
+
+.closing_pairs_none <- function() {
+	data.frame(low_row = integer(0), low_occurrence = integer(0), up_row = integer(0), up_occurrence = integer(0),
+	           kind = character(0), up_free = logical(0))
+}
+
+# The pairs of closing brackets the fill of the opening pairs does not reach, at least one of them without an opening
+# bracket: the two stretches overlap in time, the brackets close within CLOSING_TOLERANCE of each other, the nearest row
+# first. `kind` says how the two come under each other:
+#   stretch  the closing brackets before them in the two rows are partners already: the shorter stretch between is
+#            filled ('[xxx ] xxx xxx]' under '[es;>] <<creaky> esas> di]', 203_030)
+#   start    the row further down has nothing in front of its bracket that ties it to a column: it begins at the
+#            column that brings its bracket under the one above
+# Pairs neither way fits are left as they are typed. `up_free`: the upper row can begin further right as well.
+CLOSING_TOLERANCE <- 0.5
+.closing_pairs <- function(ann, pairs) {
+	none <- .closing_pairs_none()
+	if (is.null(ann$content) || nrow(ann) == 0L) return(none)
+	main <- which(ann$is_main %in% TRUE & !is.na(ann$content) & stringr::str_detect(ann$content, stringr::fixed("]")))
+	if (length(main) < 2L) return(none)
+	brackets <- vector("list", nrow(ann))
+	for (r in main) brackets[[r]] <- .row_brackets(ann, r)
+	# the closing bracket the fill pads to: the first one behind the opening bracket
+	close_of <- function(r, occurrence) {
+		b <- brackets[[r]]
+		if (is.null(b)) return(NA_integer_)
+		at <- which(b$char == "[" & b$k == occurrence)
+		if (length(at) != 1L) return(NA_integer_)
+		behind <- which(b$char == "]" & seq_len(nrow(b)) > at)
+		if (length(behind) == 0L) NA_integer_ else b$k[behind[1]]
+	}
+	tied <- character(0)
+	for (p in seq_len(nrow(pairs))) {
+		close_i <- close_of(pairs$i_row[p], pairs$i_occurrence[p])
+		close_j <- close_of(pairs$j_row[p], pairs$j_occurrence[p])
+		if (is.na(close_i) || is.na(close_j)) next
+		tied[paste(pairs$i_row[p], close_i)] <- paste(pairs$j_row[p], close_j)
+		tied[paste(pairs$j_row[p], close_j)] <- paste(pairs$i_row[p], close_i)
+	}
+	closes <- do.call(rbind, lapply(main, function(r) {
+		b <- brackets[[r]]
+		b <- b[b$char == "]", , drop = FALSE]
+		if (nrow(b) == 0L) return(NULL)
+		data.frame(row = r, k = b$k, time = b$time, begins = b$begins, lonely = is.na(b$opens))
+	}))
+	if (is.null(closes)) return(none)
+	closes <- closes[!(paste(closes$row, closes$k) %in% names(tied)), , drop = FALSE]
+	if (nrow(closes) < 2L || !any(closes$lonely)) return(none)
+	found <- list()
+	verbal <- which(ann$is_main %in% TRUE)
+	for (a in which(closes$lonely)) {
+		for (b in seq_len(nrow(closes))) {
+			if (a == b || (closes$lonely[b] && b < a)) next
+			if (identical(ann$tierName[closes$row[a]], ann$tierName[closes$row[b]])) next
+			if (min(closes$time[a], closes$time[b]) - max(closes$begins[a], closes$begins[b]) <= 0) next
+			gap <- abs(closes$time[a] - closes$time[b])
+			if (gap > CLOSING_TOLERANCE) next
+			found[[length(found) + 1L]] <- c(a, b, gap, abs(match(closes$row[a], verbal) - match(closes$row[b], verbal)))
+		}
+	}
+	if (length(found) == 0L) return(none)
+	found <- do.call(rbind, found)
+	# the nearest row first: the times inside an annotation are read from the place in its text, and a partner on the
+	# line above shows the reader why the row begins where it does
+	found <- found[order(found[, 4], found[, 3], found[, 1], found[, 2]), , drop = FALSE]
+	done <- integer(0)
+	served <- character(0)
+	out <- none
+	paired <- function(row, upto) any((pairs$i_row == row & pairs$i_occurrence <= upto) | (pairs$j_row == row & pairs$j_occurrence <= upto))
+	# nothing in front of the closing bracket ties the row to a column: no bracket of a pair, no closing bracket
+	free <- function(row, k) {
+		b <- brackets[[row]]
+		at <- which(b$char == "]" & b$k == k)
+		k == 1L && !paste(row, k) %in% names(tied) && !paste(row, k) %in% tied && !paired(row, sum(b$char[seq_len(at)] == "["))
+	}
+	for (q in seq_len(nrow(found))) {
+		a <- found[q, 1]
+		b <- found[q, 2]
+		# every bracket without an opening one gets its nearest partner; a partner serves the brackets of several tiers
+		# ('((laughs))]' and '\u00b0h]' of two speakers both end with '[[[((laughs))]]]' of a third, 406_002), one per tier
+		if ((a %in% done && (!closes$lonely[b] || b %in% done)) || paste(ann$tierName[closes$row[a]], b) %in% served) next
+		if (closes$lonely[b] && paste(ann$tierName[closes$row[b]], a) %in% served) next
+		low <- if (closes$row[a] > closes$row[b]) a else b
+		up <- if (low == a) b else a
+		before_low <- paste(closes$row[low], closes$k[low] - 1L)
+		before_up <- paste(closes$row[up], closes$k[up] - 1L)
+		kind <- if (identical(unname(tied[before_low]), before_up)) {
+			"stretch"
+		} else if (free(closes$row[low], closes$k[low]) && !isTRUE(ann$behind_partner[closes$row[low]]) && !isTRUE(ann$behind_partner[closes$row[up]])) {
+			"start"
+		} else {
+			next
+		}
+		done <- c(done, a, if (closes$lonely[b]) b)
+		served <- c(served, paste(ann$tierName[closes$row[a]], b), paste(ann$tierName[closes$row[b]], a))
+		out <- rbind(out, data.frame(low_row = closes$row[low], low_occurrence = closes$k[low], up_row = closes$row[up], up_occurrence = closes$k[up],
+		                             kind = kind, up_free = kind == "start" && free(closes$row[up], closes$k[up])))
+	}
+	# a row begins at one column: its first pair counts
+	out <- out[!(out$kind == "start" & duplicated(paste(out$low_row, out$kind))), , drop = FALSE]
+	rownames(out) <- NULL
+	out
+}
+
+# Printed line and column of the k-th closing bracket of a row (NULL: not in these lines).
+.closing_place <- function(lines, k) {
+	if (length(lines) == 0L || is.na(k) || k < 1L) return(NULL)
+	counts <- stringr::str_count(lines, stringr::fixed("]"))
+	total <- cumsum(counts)
+	line <- which(total >= k)[1]
+	if (is.na(line)) return(NULL)
+	c(line, which(helper_text_graphemes_split(lines[line]) == "]")[k - (total[line] - counts[line])])
+}
+
+# The columns the first line of row `i` has to begin further right so that its closing bracket stands under its
+# partner in the rows set before (.closing_pairs(), kind 'start'), or by which it makes room for a longer partner
+# below (`close_lead`); `given`: the columns it has been moved already. NA: no such row, or the bracket is not on its
+# first line.
+.closing_shift <- function(ann, i, cache, lines, given = 0L) {
+	closing <- .PASS$closing
+	mine <- if (is.null(closing)) NULL else closing[closing$low_row == i & closing$kind == "start", , drop = FALSE]
+	if (!is.null(mine) && nrow(mine) > 0L) {
+		own <- .closing_place(lines, mine$low_occurrence[1])
+		above <- if (is.null(cache[[mine$up_row[1]]])) NULL else .closing_place(cache[[mine$up_row[1]]]$lines, mine$up_occurrence[1])
+		if (is.null(own) || is.null(above) || own[1] != 1L) return(NA_integer_)
+		return(as.integer(above[2] - own[2]))
+	}
+	lead <- if (is.null(ann$close_lead)) 0L else ann$close_lead[i]
+	if (is.na(lead) || lead <= 0L) return(NA_integer_)
+	as.integer(lead - given)
+}
+
+# Fill in front of the k-th closing bracket of a text, inside the stretch that ends with it. A word that runs on behind
+# the bracket is not torn: the fill goes behind the last blank of the stretch. The text comes back unchanged where the
+# stretch begins the row (nothing but the talk stands in front of the bracket) or has no place for the fill.
+.fill_before_closing <- function(text, k, n, filler_inside) {
+	chars <- strsplit(text, "", fixed = TRUE)[[1]]
+	close <- which(chars == "]")[k]
+	if (is.na(close) || n < 1L) return(text)
+	before <- which(chars[seq_len(close - 1L)] %in% c("[", "]"))
+	if (length(before) == 0L) return(text)
+	start <- max(before)
+	inner <- chars[seq_len(close - 1L)]
+	inner <- inner[seq_along(inner) > start]
+	if (length(inner) == 0L || HARD_BREAK_CHAR %in% inner) return(text)
+	behind <- stringr::str_extract(paste(chars[seq_along(chars) > close], collapse = ""), "^[\\[\\]]*.")
+	runs_on <- stringr::str_detect(inner[length(inner)], "^[\\p{L}\\p{N}:]$") && !is.na(behind) && stringr::str_detect(behind, "[\\p{L}\\p{N}]$")
+	at <- close - 1L
+	if (runs_on) {
+		blank <- which(inner == " ")
+		if (length(blank) == 0L) return(text)
+		at <- start + max(blank)
+	}
+	fill <- detect_bracket_filler_new(paste0("[", paste(inner, collapse = ""), "]"), filler_inside, phase_chars = FALSE)
+	paste(append(chars, rep(fill, n), after = at), collapse = "")
+}
+
+# The pairs of .closing_pairs() on the measured rows: where the two brackets are not in one column yet, the shorter
+# stretch is filled (kind 'stretch'), or the upper row gives way to a lower row whose talk in front of its bracket is
+# longer than the room (kind 'start': fill in front of the upper bracket, or the upper row begins further right). Kept
+# only where the two brackets then stand in one column, no row gets a line more and none runs beyond the width.
+.closing_fill <- function(ann, closing, measured, measure_all, width) {
+	if (is.null(closing) || nrow(closing) == 0L) return(ann)
+	if (is.null(ann$close_lead)) ann$close_lead <- rep(0L, nrow(ann))
+	too_wide <- function(m, rows) sum(vapply(rows, function(r) sum(nchar(m[[r]]$lines, type = "width") > width), numeric(1)))
+	places <- function(m, q) {
+		list(low = if (is.null(m[[closing$low_row[q]]])) NULL else .closing_place(m[[closing$low_row[q]]]$lines, closing$low_occurrence[q]),
+		     up = if (is.null(m[[closing$up_row[q]]])) NULL else .closing_place(m[[closing$up_row[q]]]$lines, closing$up_occurrence[q]))
+	}
+	for (q in seq_len(nrow(closing))) {
+		low <- closing$low_row[q]
+		up <- closing$up_row[q]
+		now <- places(measured, q)
+		if (is.null(now$low) || is.null(now$up) || now$low[2] == now$up[2]) next
+		difference <- now$low[2] - now$up[2]
+		tried <- ann
+		if (closing$kind[q] == "stretch") {
+			before_low <- .closing_place(measured[[low]]$lines, closing$low_occurrence[q] - 1L)
+			before_up <- .closing_place(measured[[up]]$lines, closing$up_occurrence[q] - 1L)
+			if (is.null(before_low) || is.null(before_up) || before_low[2] != before_up[2]) next
+			if (before_low[1] != now$low[1] || before_up[1] != now$up[1]) next
+			row <- if (difference > 0L) up else low
+			tried$text[row] <- .fill_before_closing(ann$text[row], if (difference > 0L) closing$up_occurrence[q] else closing$low_occurrence[q],
+			                                        abs(difference), ann$filler_inside[row])
+		} else {
+			# the lower row stands left of its partner where its bracket is not on its first line: left as it is
+			if (difference < 0L || now$low[1] != 1L) next
+			tried$text[up] <- .fill_before_closing(ann$text[up], closing$up_occurrence[q], difference, ann$filler_inside[up])
+			if (identical(tried$text[up], ann$text[up])) {
+				if (!isTRUE(closing$up_free[q]) || now$up[1] != 1L || any(closing$low_row == up & closing$kind == "start")) next
+				tried$close_lead[up] <- ann$close_lead[up] + as.integer(difference)
+			}
+		}
+		if (identical(tried$text, ann$text) && identical(tried$close_lead, ann$close_lead)) next
+		all_again <- measure_all(tried)
+		then <- places(all_again, q)
+		if (is.null(then$low) || is.null(then$up) || then$low[2] != then$up[2]) next
+		rows <- c(low, up)
+		if (any(vapply(rows, function(r) length(all_again[[r]]$lines) > length(measured[[r]]$lines), logical(1)))) next
+		if (is.finite(width) && too_wide(all_again, rows) > too_wide(measured, rows)) next
+		ann <- tried
+		measured <- all_again
 	}
 	ann
 }
